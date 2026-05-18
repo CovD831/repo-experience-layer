@@ -63,6 +63,15 @@ python3 -m explore_cache.cli write \
   --summary "Short architecture note"
 ```
 
+## Automatic sessions
+
+```bash
+session_id=$(python3 -m explore_cache.cli session-start --project . --task "inspect module" | jq -r .session_id)
+python3 -m explore_cache.cli lookup --project . --query "module hello" --session-id "$session_id"
+python3 -m explore_cache.cli session-end --project . --session-id "$session_id" --files src/mod.py --summary "Module contains hello"
+python3 -m explore_cache.cli session-show --project . --session-id "$session_id"
+```
+
 ## DeepSeek report
 
 `report` supports an optional DeepSeek check:

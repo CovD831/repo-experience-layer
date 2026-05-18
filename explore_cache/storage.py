@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 
 @dataclass
@@ -30,6 +30,10 @@ class ChunkRecord:
     invalidated_reason: str | None = None
     file_fingerprints: list[str] = field(default_factory=list)
     dir_snapshots: dict[str, list[str]] = field(default_factory=dict)
+    session_id: str | None = None
+    parent_session_id: str | None = None
+    agent_role: str | None = None
+    source: str = "manual"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChunkRecord":
@@ -52,6 +56,10 @@ class ChunkRecord:
             "invalidated_reason": self.invalidated_reason,
             "file_fingerprints": self.file_fingerprints,
             "dir_snapshots": self.dir_snapshots,
+            "session_id": self.session_id,
+            "parent_session_id": self.parent_session_id,
+            "agent_role": self.agent_role,
+            "source": self.source,
         }
 
 
@@ -87,6 +95,64 @@ class IndexData:
             "chunks": {cid: chunk.to_dict() for cid, chunk in self.chunks.items()},
             "tag_index": self.tag_index,
             "dir_index": self.dir_index,
+        }
+
+
+@dataclass
+class SessionRecord:
+    session_id: str
+    project_root: str
+    task: str
+    agent_role: str = "main"
+    parent_session_id: str | None = None
+    source: str = "auto"
+    created_at: str | None = None
+    updated_at: str | None = None
+    ended_at: str | None = None
+    status: str = "active"
+    summary: str | None = None
+    files: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    write_result: dict[str, Any] | None = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SessionRecord":
+        return cls(
+            session_id=data["session_id"],
+            project_root=data.get("project_root", ""),
+            task=data.get("task", ""),
+            agent_role=data.get("agent_role", "main"),
+            parent_session_id=data.get("parent_session_id"),
+            source=data.get("source", "auto"),
+            created_at=data.get("created_at"),
+            updated_at=data.get("updated_at"),
+            ended_at=data.get("ended_at"),
+            status=data.get("status", "active"),
+            summary=data.get("summary"),
+            files=list(data.get("files", [])),
+            tags=list(data.get("tags", [])),
+            events=list(data.get("events", [])),
+            write_result=data.get("write_result"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "project_root": self.project_root,
+            "task": self.task,
+            "agent_role": self.agent_role,
+            "parent_session_id": self.parent_session_id,
+            "source": self.source,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "ended_at": self.ended_at,
+            "status": self.status,
+            "summary": self.summary,
+            "files": self.files,
+            "tags": self.tags,
+            "events": self.events,
+            "write_result": self.write_result,
         }
 
 
@@ -239,4 +305,3 @@ def _parse_scalar(value: str) -> Any:
         return int(value)
     except ValueError:
         return value
-

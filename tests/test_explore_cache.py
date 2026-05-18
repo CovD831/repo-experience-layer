@@ -134,6 +134,51 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertEqual(result.usage.prompt_tokens, 12)
         self.assertEqual(result.usage.total_tokens, 15)
 
+    def test_session_auto_write_and_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "mod.py").write_text("def hello():\n    return 'hi'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("inspect module", agent_role="main")
+            cache.record_session_event(session.session_id, "read", {"path": "src/mod.py"})
+            result = cache.end_session(session.session_id, files=["src/mod.py"], summary="Module contains hello")
+            self.assertIn("id", result)
+            session_data = json.loads((root / "explore-cache" / "sessions" / f"{session.session_id}.json").read_text(encoding="utf-8"))
+            self.assertEqual(session_data["status"], "ended")
+            self.assertEqual(session_data["agent_role"], "main")
+            self.assertEqual(session_data["write_result"]["session_id"], session.session_id)
+
+            lookup = json.loads(cache.lookup("module hello", output_format="json"))
+            self.assertIn("trace", lookup)
+            self.assertGreaterEqual(lookup["trace"]["final"]["selected_chunks"], 1)
+
+    def test_subagent_session_parent_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "sub.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            parent = cache.start_session("parent", agent_role="main")
+            child = cache.start_session("child", agent_role="subagent", parent_session_id=parent.session_id, source="auto")
+            result = cache.end_session(child.session_id, files=["src/sub.py"], summary="Child explored sub.py")
+            self.assertEqual(result["agent_role"], "subagent")
+            session_data = json.loads((root / "explore-cache" / "sessions" / f"{child.session_id}.json").read_text(encoding="utf-8"))
+            self.assertEqual(session_data["parent_session_id"], parent.session_id)
+            self.assertEqual(session_data["write_result"]["parent_session_id"], parent.session_id)
+
 
 if __name__ == "__main__":
     unittest.main()

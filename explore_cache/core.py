@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from .storage import (
     load_json,
     markdown_frontmatter,
     parse_markdown_frontmatter,
+    SessionRecord,
 )
 
 
@@ -38,10 +40,12 @@ class ExploreCache:
         self.chunks_dir = self.cache_dir / "chunks"
         self.index_path = self.cache_dir / "index.json"
         self.lock_path = self.cache_dir / ".lock"
+        self.sessions_dir = self.cache_dir / "sessions"
         self.ctx = git_context(str(self.project_root))
 
     def init(self) -> dict[str, Any]:
         self.chunks_dir.mkdir(parents=True, exist_ok=True)
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
         if not self.index_path.exists():
             index = IndexData(
                 version=INDEX_VERSION,
@@ -52,6 +56,62 @@ class ExploreCache:
             self._save_index(index)
         self._ensure_git_exclude()
         return {"project_root": str(self.project_root), "cache_dir": str(self.cache_dir)}
+
+    def start_session(
+        self,
+        task: str,
+        *,
+        agent_role: str = "main",
+        parent_session_id: str | None = None,
+        source: str = "auto",
+    ) -> SessionRecord:
+        self.init()
+        session = SessionRecord(
+            session_id=str(uuid.uuid4()),
+            project_root=str(self.project_root),
+            task=task,
+            agent_role=agent_role,
+            parent_session_id=parent_session_id,
+            source=source,
+            created_at=_now(),
+            updated_at=_now(),
+            status="active",
+        )
+        self._save_session(session)
+        return session
+
+    def record_session_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        session = self._load_session(session_id)
+        session.events.append(
+            {
+                "type": event_type,
+                "ts": _now(),
+                "payload": payload,
+            }
+        )
+        session.updated_at = _now()
+        self._save_session(session)
+
+    def end_session(
+        self,
+        session_id: str,
+        *,
+        files: list[str] | None = None,
+        tags: list[str] | None = None,
+        summary: str | None = None,
+        no_cache: bool = False,
+    ) -> dict[str, Any]:
+        session = self._load_session(session_id)
+        session.status = "ended"
+        session.ended_at = _now()
+        session.files = list(files or session.files)
+        session.tags = list(tags or session.tags)
+        session.summary = summary or session.summary
+        session.updated_at = _now()
+        write_result = self._auto_write_from_session(session, no_cache=no_cache)
+        session.write_result = write_result
+        self._save_session(session)
+        return write_result
 
     def write(
         self,
@@ -107,21 +167,34 @@ class ExploreCache:
         self._save_index(index)
         return {"id": chunk_id, "path": str(chunk_path), "tags": tags, "files": sanitized_files}
 
+    def auto_write(
+        self,
+        session_id: str,
+        *,
+        files: list[str],
+        summary: str | None = None,
+        tags: list[str] | None = None,
+        no_cache: bool = False,
+    ) -> dict[str, Any]:
+        session = self._load_session(session_id)
+        session.files = list(files)
+        session.summary = summary or session.summary
+        session.tags = list(tags or session.tags)
+        session.updated_at = _now()
+        self._save_session(session)
+        return self._auto_write_from_session(session, no_cache=no_cache)
+
     def lookup(self, query: str, max_chunks: int = 3, output_format: str = "markdown") -> str:
         index = self._load_index()
-        candidates = []
-        for chunk in index.chunks.values():
-            status = self._freshness_status(chunk)
-            score = self._score_chunk(chunk, query, status)
-            candidates.append((score, chunk, status))
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        selected = candidates[:max_chunks]
+        candidates = self._rank_chunks(index, query)
+        selected, trace = self._select_with_budget(candidates, max_chunks=max_chunks)
         for _, chunk, _ in selected:
             self._touch_chunk(index, chunk.id)
         self._save_index(index)
         if output_format == "json":
             payload = {
                 "query": query,
+                "trace": trace,
                 "results": [
                     {
                         "id": chunk.id,
@@ -138,6 +211,8 @@ class ExploreCache:
             }
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         blocks = []
+        if trace:
+            blocks.append(f"## Trace\n{json.dumps(trace, ensure_ascii=False, indent=2)}\n")
         for score, chunk, status in selected:
             body = self._read_chunk_body(chunk)
             blocks.append(
@@ -276,6 +351,7 @@ class ExploreCache:
             "dirty_chunks": dirty_chunks[:10],
             "benchmark": sample_report,
             "deepseek": deepseek_report,
+            "sessions": self._session_report(),
         }
 
         if output_format == "json":
@@ -318,6 +394,7 @@ class ExploreCache:
             lines.append(f"missing_chunks: {missing_chunks}")
         if dirty_chunks:
             lines.append(f"dirty_chunks: {dirty_chunks}")
+        lines.append(f"sessions: {json.dumps(payload['sessions'], ensure_ascii=False)}")
         return "\n".join(lines) + "\n"
 
     def invalidate(
@@ -509,8 +586,52 @@ class ExploreCache:
         )
         return eligible[0]
 
+    def _select_with_budget(
+        self,
+        candidates: list[tuple[float, ChunkRecord, str]],
+        *,
+        max_chunks: int,
+        max_chars: int = 8000,
+        max_per_chunk_chars: int = 3000,
+    ) -> tuple[list[tuple[float, ChunkRecord, str]], dict[str, Any]]:
+        selected: list[tuple[float, ChunkRecord, str]] = []
+        trace: dict[str, Any] = {"budget": {"max_chunks": max_chunks, "max_chars": max_chars, "max_per_chunk_chars": max_per_chunk_chars}, "decisions": []}
+        used_chars = 0
+        for score, chunk, status in candidates:
+            if len(selected) >= max_chunks:
+                trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chunks"})
+                continue
+            body = self._read_chunk_body(chunk)
+            body_chars = min(len(body), max_per_chunk_chars)
+            projected = used_chars + body_chars
+            if projected > max_chars and selected:
+                trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chars"})
+                continue
+            selected.append((score, chunk, status))
+            used_chars += body_chars
+            trace["decisions"].append(
+                {
+                    "chunk_id": chunk.id,
+                    "action": "include",
+                    "status": status,
+                    "score": score,
+                    "body_chars": body_chars,
+                    "used_chars": used_chars,
+                }
+            )
+        trace["final"] = {"selected_chunks": len(selected), "used_chars": used_chars}
+        return selected, trace
+
     def _estimate_source_chars(self, chunk: ChunkRecord) -> int:
         return sum(len(self._safe_read_file(file)) for file in chunk.files)
+
+    def _session_report(self) -> dict[str, Any]:
+        sessions = list(self.sessions_dir.glob("*.json"))
+        return {
+            "count": len(sessions),
+            "active": sum(1 for path in sessions if json.loads(path.read_text(encoding="utf-8")).get("status") == "active"),
+            "ended": sum(1 for path in sessions if json.loads(path.read_text(encoding="utf-8")).get("status") == "ended"),
+        }
 
     def _safe_read_file(self, relpath: str) -> str:
         path = self.project_root / relpath
@@ -627,6 +748,82 @@ class ExploreCache:
                 continue
             parts.append(f"## {file}\n{content}")
         return "\n\n".join(parts)
+
+    def _auto_write_from_session(self, session: SessionRecord, no_cache: bool = False) -> dict[str, Any]:
+        files = filter_sensitive_paths([_normalize_relpath(f) for f in session.files])
+        if no_cache:
+            return {"skipped": True, "reason": "no_cache", "session_id": session.session_id}
+        if not files:
+            return {"skipped": True, "reason": "all_files_filtered", "session_id": session.session_id}
+        if len(files) < 2 and not session.summary:
+            return {"skipped": True, "reason": "low_information", "session_id": session.session_id}
+        if self._session_has_dirty_overlap(files):
+            return {"skipped": True, "reason": "dirty_overlap", "session_id": session.session_id}
+        task = session.task
+        tags = sorted(set([tag for tag in session.tags if not is_sensitive_path(tag)] + self._auto_tags(task, files, session.summary or "")))
+        summary = sanitize_summary(session.summary or self._generate_summary(files, tags))
+        index = self._load_index()
+        base_commit = self.ctx.head_commit
+        dirs = watched_dirs_from_files(files)
+        fingerprints = self._capture_fingerprints(files)
+        dir_snapshots = self._capture_dir_snapshots(dirs)
+        file_signature = self._signature(files)
+        existing = self._find_existing_by_signature(index, file_signature)
+        if existing:
+            chunk_id = existing.id
+        else:
+            chunk_id = self._new_chunk_id(task, files, tags)
+        chunk_path = self.chunks_dir / f"{chunk_id}.md"
+        body = self._render_body(task, files, tags, summary)
+        frontmatter = ChunkRecord(
+            id=chunk_id,
+            path=str(chunk_path.relative_to(self.project_root)),
+            dirs=dirs,
+            files=files,
+            tags=tags,
+            base_commit=base_commit,
+            created_at=existing.created_at if existing else _now(),
+            updated_at=_now(),
+            last_accessed_at=existing.last_accessed_at if existing else _now(),
+            access_count=existing.access_count if existing else 0,
+            invalidated=False,
+            invalidated_at=None,
+            invalidated_reason=None,
+            file_fingerprints=fingerprints,
+            dir_snapshots=dir_snapshots,
+            session_id=session.session_id,
+            parent_session_id=session.parent_session_id,
+            agent_role=session.agent_role,
+            source=session.source,
+        )
+        atomic_write_text(chunk_path, markdown_frontmatter(frontmatter.to_dict(), body))
+        index.chunks[chunk_id] = frontmatter
+        self._rebuild_indexes(index)
+        self._save_index(index)
+        return {
+            "id": chunk_id,
+            "path": str(chunk_path),
+            "tags": tags,
+            "files": files,
+            "session_id": session.session_id,
+            "agent_role": session.agent_role,
+            "parent_session_id": session.parent_session_id,
+            "source": session.source,
+        }
+
+    def _session_has_dirty_overlap(self, files: list[str]) -> bool:
+        dirty = uncommitted_changes(str(self.project_root))
+        return any(any_path_matches([path], files, watched_dirs_from_files(files)) for path in dirty)
+
+    def _save_session(self, session: SessionRecord) -> None:
+        path = self.sessions_dir / f"{session.session_id}.json"
+        atomic_write_json(path, session.to_dict())
+
+    def _load_session(self, session_id: str) -> SessionRecord:
+        path = self.sessions_dir / f"{session_id}.json"
+        if not path.exists():
+            raise FileNotFoundError(str(path))
+        return SessionRecord.from_dict(load_json(path))
 
     def _estimate_tokens(self, chars: int) -> float:
         return chars / 4.0

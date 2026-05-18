@@ -30,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--query-file")
     p.add_argument("--max-chunks", type=int, default=3)
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.add_argument("--session-id")
 
     p = sub.add_parser("status")
     p.add_argument("--project", default=".")
@@ -57,6 +58,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--chunk")
     p.add_argument("--delete", action="store_true")
 
+    p = sub.add_parser("session-start")
+    p.add_argument("--project", default=".")
+    p.add_argument("--task", required=True)
+    p.add_argument("--agent-role", default="main")
+    p.add_argument("--parent-session-id")
+    p.add_argument("--source", default="auto")
+
+    p = sub.add_parser("session-event")
+    p.add_argument("--project", default=".")
+    p.add_argument("--session-id", required=True)
+    p.add_argument("--type", required=True)
+    p.add_argument("--payload", default="{}")
+
+    p = sub.add_parser("session-end")
+    p.add_argument("--project", default=".")
+    p.add_argument("--session-id", required=True)
+    p.add_argument("--files", nargs="*")
+    p.add_argument("--tags", nargs="*")
+    p.add_argument("--summary")
+    p.add_argument("--no-cache", action="store_true")
+
+    p = sub.add_parser("session-show")
+    p.add_argument("--project", default=".")
+    p.add_argument("--session-id", required=True)
+
     p = sub.add_parser("mcp-tools")
     return parser
 
@@ -81,7 +107,19 @@ def main(argv: list[str] | None = None) -> int:
             query = Path(args.query_file).read_text(encoding="utf-8")
         if not query:
             query = ""
-        sys.stdout.write(cache.lookup(query, args.max_chunks, args.format))
+        output = cache.lookup(query, args.max_chunks, args.format)
+        sys.stdout.write(output)
+        if args.session_id:
+            cache.record_session_event(
+                args.session_id,
+                "lookup",
+                {
+                    "query": query,
+                    "max_chunks": args.max_chunks,
+                    "format": args.format,
+                    "output_chars": len(output),
+                },
+            )
     elif args.command == "status":
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
     elif args.command == "stats":
@@ -100,6 +138,30 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "invalidate":
         result = cache.invalidate(args.all_, args.dir, args.tag, args.chunk, args.delete)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "session-start":
+        session = cache.start_session(
+            args.task,
+            agent_role=args.agent_role,
+            parent_session_id=args.parent_session_id,
+            source=args.source,
+        )
+        print(json.dumps(session.to_dict(), indent=2, ensure_ascii=False))
+    elif args.command == "session-event":
+        payload = json.loads(args.payload)
+        cache.record_session_event(args.session_id, args.type, payload)
+        print(json.dumps({"ok": True}, indent=2, ensure_ascii=False))
+    elif args.command == "session-end":
+        result = cache.end_session(
+            args.session_id,
+            files=args.files,
+            tags=args.tags,
+            summary=args.summary,
+            no_cache=args.no_cache,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "session-show":
+        session = cache._load_session(args.session_id)
+        print(json.dumps(session.to_dict(), indent=2, ensure_ascii=False))
     return 0
 
 
@@ -112,6 +174,10 @@ def tools_manifest() -> dict:
             {"name": "stats", "input": {"format": "text|json"}},
             {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
+            {"name": "session-start", "input": {"task": "string", "agent_role": "string", "parent_session_id": "string", "source": "string"}},
+            {"name": "session-event", "input": {"session_id": "string", "type": "string", "payload": "json"}},
+            {"name": "session-end", "input": {"session_id": "string", "files": "string[]", "tags": "string[]", "summary": "string"}},
+            {"name": "session-show", "input": {"session_id": "string"}},
         ]
     }
 
