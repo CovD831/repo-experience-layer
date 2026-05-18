@@ -1,0 +1,23 @@
+# Explore Cache 进度追踪
+
+## Phase 1: MVP 核心功能
+- [x] Step 1.1: 实现 init（目录创建、index.json 初始化、git exclude）
+- [x] Step 1.2: 实现 write 手动模式（--files --tags --summary，含 upsert 语义）
+- [x] Step 1.3: 实现 lookup（关键词提取 + 评分匹配 + git 新鲜度）
+- [x] Step 1.4: 实现 status（状态展示 + index 重建 + --list + --show）
+- [x] Step 1.5: 实现 invalidate（多粒度失效 + --delete）
+- [x] Step 1.6: 实现 git 新鲜度检测算法（文件级 + 目录级，五级状态 + 跨分支）
+- [x] Step 1.7: 实现 mtime snapshot 存储和 fallback 逻辑
+- [x] Step 1.8: 实现原子写入（temp + os.replace，锁文件）
+- [x] Step 1.9: 实现敏感文件排除和 summary 敏感信息扫描
+
+## Phase 2: 集成
+- [x] Step 2.1: 创建项目级 .claude/settings.json hooks 配置
+- [x] Step 2.2: lookup hook 注入到 pre-start
+- [x] Step 2.3: 在项目 CLAUDE.md 中写入 write 调用规范
+
+## Phase 3: 验收
+- [x] Step 3.1-3.5: 执行可执行验收用例（全部通过）
+
+## 当前工作
+仓库已补齐可安装 CLI 骨架、核心缓存引擎、Claude hook 入口和基础测试。

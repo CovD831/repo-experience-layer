@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "explore-cache"
+version = "0.1.0"
+description = "Local persistent exploration cache for coding agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [{name = "Codex"}]
+dependencies = []
+
+[project.scripts]
+explore-cache = "explore_cache.cli:main"
+
+[tool.setuptools]
+packages = ["explore_cache"]
+

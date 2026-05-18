@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .core import ExploreCache
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="explore-cache")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init")
+    p.add_argument("--project", default=".")
+
+    p = sub.add_parser("write")
+    p.add_argument("--project", default=".")
+    p.add_argument("--task", required=True)
+    p.add_argument("--files", nargs="+", required=True)
+    p.add_argument("--tags", nargs="*")
+    p.add_argument("--summary")
+    p.add_argument("--no-cache", action="store_true")
+
+    p = sub.add_parser("lookup")
+    p.add_argument("--project", default=".")
+    p.add_argument("--query")
+    p.add_argument("--query-file")
+    p.add_argument("--max-chunks", type=int, default=3)
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+
+    p = sub.add_parser("status")
+    p.add_argument("--project", default=".")
+    p.add_argument("--rebuild-index", action="store_true")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--show")
+
+    p = sub.add_parser("stats")
+    p.add_argument("--project", default=".")
+    p.add_argument("--format", choices=["text", "json"], default="text")
+
+    p = sub.add_parser("invalidate")
+    p.add_argument("--project", default=".")
+    p.add_argument("--all", action="store_true", dest="all_")
+    p.add_argument("--dir")
+    p.add_argument("--tag")
+    p.add_argument("--chunk")
+    p.add_argument("--delete", action="store_true")
+
+    p = sub.add_parser("mcp-tools")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "mcp-tools":
+        print(json.dumps(tools_manifest(), indent=2, ensure_ascii=False))
+        return 0
+
+    cache = ExploreCache(args.project)
+    if args.command == "init":
+        result = cache.init()
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "write":
+        result = cache.write(args.task, args.files, args.tags, args.summary, args.no_cache)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "lookup":
+        query = args.query
+        if not query and args.query_file:
+            query = Path(args.query_file).read_text(encoding="utf-8")
+        if not query:
+            query = ""
+        sys.stdout.write(cache.lookup(query, args.max_chunks, args.format))
+    elif args.command == "status":
+        sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
+    elif args.command == "stats":
+        sys.stdout.write(cache.stats(args.format))
+    elif args.command == "invalidate":
+        result = cache.invalidate(args.all_, args.dir, args.tag, args.chunk, args.delete)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def tools_manifest() -> dict:
+    return {
+        "tools": [
+            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer"}},
+            {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string"}},
+            {"name": "status", "input": {"show": "string", "list": "boolean", "rebuild_index": "boolean"}},
+            {"name": "stats", "input": {"format": "text|json"}},
+            {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
+        ]
+    }
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

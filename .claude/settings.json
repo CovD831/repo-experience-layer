@@ -1,0 +1,5 @@
+{
+  "hooks": {
+    "pre-start": "python3 -m explore_cache.cli lookup --project \"$PWD\" --query \"$CLAUDE_USER_INPUT\" 2>/dev/null || true"
+  }
+}
