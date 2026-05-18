@@ -64,8 +64,8 @@ def uncommitted_changes(project_root: str) -> list[str]:
         return []
     paths: list[str] = []
     for line in out.splitlines():
-        if len(line) >= 4:
-            candidate = line[3:].strip()
+        if len(line) >= 3:
+            candidate = line[2:].strip()
             if " -> " in candidate:
                 candidate = candidate.split(" -> ", 1)[1]
             paths.append(candidate)
@@ -102,4 +102,3 @@ def any_path_matches(paths: Iterable[str], watched_files: Iterable[str], watched
 def watched_dirs_from_files(files: Iterable[str]) -> list[str]:
     dirs = sorted({Path(f).parent.as_posix().lstrip("./") or "." for f in files})
     return dirs
-

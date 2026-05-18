@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 
 from explore_cache.core import ExploreCache
+from explore_cache.git_utils import uncommitted_changes
 
 
 class ExploreCacheTests(unittest.TestCase):
@@ -28,6 +29,10 @@ class ExploreCacheTests(unittest.TestCase):
                 summary="Auth code lives in src/auth.py",
             )
             self.assertIn("id", write_result)
+            (root / "src" / "auth.py").write_text("def login():\n    return False\n", encoding="utf-8")
+            self.assertEqual(uncommitted_changes(str(root)), ["src/auth.py"])
+            self.assertIn("dirty_files", cache.status())
+            (root / "src" / "auth.py").write_text("def login():\n    return True\n", encoding="utf-8")
 
             lookup = cache.lookup("login auth", output_format="json")
             payload = json.loads(lookup)
