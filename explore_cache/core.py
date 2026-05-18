@@ -287,15 +287,18 @@ class ExploreCache:
         if not git_dir.exists():
             return
         exclude = git_dir / "info" / "exclude"
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        line = "explore-cache/\n"
-        if exclude.exists():
-            content = exclude.read_text(encoding="utf-8", errors="replace")
-            if line in content:
-                return
-            exclude.write_text(content + line, encoding="utf-8")
-        else:
-            exclude.write_text(line, encoding="utf-8")
+        try:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            line = "explore-cache/\n"
+            if exclude.exists():
+                content = exclude.read_text(encoding="utf-8", errors="replace")
+                if line in content:
+                    return
+                exclude.write_text(content + line, encoding="utf-8")
+            else:
+                exclude.write_text(line, encoding="utf-8")
+        except OSError:
+            return
 
     def _rebuild_indexes(self, index: IndexData) -> None:
         tag_index: dict[str, list[str]] = {}
@@ -378,6 +381,8 @@ class ExploreCache:
 
     def _read_chunk_body(self, chunk: ChunkRecord) -> str:
         path = self.project_root / chunk.path
+        if not path.exists():
+            return "# Summary\n(Missing chunk file)"
         frontmatter, body = parse_markdown_frontmatter(path.read_text(encoding="utf-8"))
         return body or "# Summary\n(Empty)"
 
@@ -389,6 +394,8 @@ class ExploreCache:
         return ""
 
     def _freshness_status(self, chunk: ChunkRecord) -> str:
+        if not (self.project_root / chunk.path).exists():
+            return "missing"
         if chunk.invalidated:
             return "invalidated"
         project_root = str(self.project_root)
@@ -432,6 +439,7 @@ class ExploreCache:
             "dirty_dirs": -2.5,
             "dirty_files": -3.0,
             "invalidated": -5.0,
+            "missing": -10.0,
         }.get(status, -1.0)
         score += status_penalty
         score += max(0.0, 3.0 - len(chunk.files) * 0.1)

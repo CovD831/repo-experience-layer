@@ -47,6 +47,11 @@ class ExploreCacheTests(unittest.TestCase):
             cache.rebuild_index()
             self.assertIn("chunks: 1", cache.status())
 
+            chunk_file = root / write_result["path"]
+            chunk_file.unlink()
+            payload = json.loads(cache.lookup("login auth", output_format="json"))
+            self.assertEqual(payload["results"][0]["status"], "missing")
+
     def test_sensitive_paths_are_filtered(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
