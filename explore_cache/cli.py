@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -40,6 +41,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=".")
     p.add_argument("--format", choices=["text", "json"], default="text")
 
+    p = sub.add_parser("report")
+    p.add_argument("--project", default=".")
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.add_argument("--deepseek-api-key")
+    p.add_argument("--deepseek-model", default="deepseek-v3")
+    p.add_argument("--deepseek-base-url", default="https://api.deepseek.com")
+    p.add_argument("--deepseek-timeout", type=float, default=30.0)
+
     p = sub.add_parser("invalidate")
     p.add_argument("--project", default=".")
     p.add_argument("--all", action="store_true", dest="all_")
@@ -77,6 +86,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
     elif args.command == "stats":
         sys.stdout.write(cache.stats(args.format))
+    elif args.command == "report":
+        deepseek_api_key = args.deepseek_api_key or os.environ.get("DEEPSEEK_API_KEY")
+        sys.stdout.write(
+            cache.report(
+                args.format,
+                deepseek_api_key=deepseek_api_key,
+                deepseek_model=args.deepseek_model,
+                deepseek_base_url=args.deepseek_base_url,
+                deepseek_timeout=args.deepseek_timeout,
+            )
+        )
     elif args.command == "invalidate":
         result = cache.invalidate(args.all_, args.dir, args.tag, args.chunk, args.delete)
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -90,6 +110,7 @@ def tools_manifest() -> dict:
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string"}},
             {"name": "status", "input": {"show": "string", "list": "boolean", "rebuild_index": "boolean"}},
             {"name": "stats", "input": {"format": "text|json"}},
+            {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
         ]
     }

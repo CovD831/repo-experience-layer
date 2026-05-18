@@ -3,9 +3,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from explore_cache.core import ExploreCache
 from explore_cache.git_utils import uncommitted_changes
+from explore_cache.deepseek import DeepSeekClient
 
 
 class ExploreCacheTests(unittest.TestCase):
@@ -44,6 +46,11 @@ class ExploreCacheTests(unittest.TestCase):
             stats = json.loads(cache.stats("json"))
             self.assertEqual(stats["chunks"], 1)
             self.assertGreaterEqual(stats["total_accesses"], 1)
+
+            report = json.loads(cache.report("json"))
+            self.assertEqual(report["chunks"], 1)
+            self.assertIn("benchmark", report)
+            self.assertIn("estimated_saved_tokens", report["benchmark"])
 
             invalidated = cache.invalidate(tag="auth")
             self.assertEqual(invalidated["invalidated"], [write_result["id"]])
@@ -87,6 +94,45 @@ class ExploreCacheTests(unittest.TestCase):
             content = Path(result["path"]).read_text(encoding="utf-8")
             self.assertIn("[REDACTED]", content)
             self.assertNotIn("supersecret", content)
+
+    def test_report_handles_missing_chunk_and_empty_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = ExploreCache(str(root))
+            cache.init()
+            report = json.loads(cache.report("json"))
+            self.assertEqual(report["chunks"], 0)
+            self.assertIsNone(report["benchmark"])
+
+    def test_deepseek_client_parses_usage(self):
+        fake_response = {
+            "model": "deepseek-v3",
+            "choices": [{"message": {"content": "OK"}}],
+            "usage": {
+                "prompt_tokens": 12,
+                "completion_tokens": 3,
+                "total_tokens": 15,
+                "prompt_cache_hit_tokens": 8,
+                "prompt_cache_miss_tokens": 4,
+            },
+        }
+
+        class FakeHTTPResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps(fake_response).encode("utf-8")
+
+        with patch("explore_cache.deepseek.request.urlopen", return_value=FakeHTTPResponse()):
+            client = DeepSeekClient("test-key", base_url="https://api.deepseek.com")
+            result = client.chat_completions(model="deepseek-v3", messages=[{"role": "user", "content": "hi"}])
+        self.assertEqual(result.model, "deepseek-v3")
+        self.assertEqual(result.usage.prompt_tokens, 12)
+        self.assertEqual(result.usage.total_tokens, 15)
 
 
 if __name__ == "__main__":

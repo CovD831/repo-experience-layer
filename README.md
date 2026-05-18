@@ -22,6 +22,7 @@ explore-cache write --project /path/to/repo \
 explore-cache lookup --project /path/to/repo --query "login redirect bug"
 explore-cache lookup --project /path/to/repo --query "login redirect bug" --format json
 explore-cache stats --project /path/to/repo
+explore-cache report --project /path/to/repo
 ```
 
 ## What it does
@@ -31,6 +32,7 @@ explore-cache stats --project /path/to/repo
 - Marks chunks stale when watched files or directories change
 - Exposes `init`, `write`, `lookup`, `status`, and `invalidate`
 - Provides `stats` for access counts, freshness, and cache health
+- Provides `report` for estimated and optional DeepSeek-validated token savings
 
 ## Open source shape
 
@@ -59,4 +61,13 @@ python3 -m explore_cache.cli write \
   --files src/auth/login.ts src/auth/session.ts \
   --tags auth login \
   --summary "Short architecture note"
+```
+
+## DeepSeek report
+
+`report` supports an optional DeepSeek check:
+
+```bash
+export DEEPSEEK_API_KEY=...
+explore-cache report --project . --deepseek-api-key "$DEEPSEEK_API_KEY"
 ```

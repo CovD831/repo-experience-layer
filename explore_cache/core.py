@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .deepseek import DeepSeekClient
 from .git_utils import any_path_matches, git_context, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
 from .security import filter_sensitive_paths, is_sensitive_path, path_prefix, sanitize_summary, slugify
 from .storage import (
@@ -218,6 +219,107 @@ class ExploreCache:
             lines.append(f"- {chunk['id']} access_count={chunk['access_count']} status={chunk['status']}")
         return "\n".join(lines) + "\n"
 
+    def report(
+        self,
+        output_format: str = "markdown",
+        deepseek_api_key: str | None = None,
+        deepseek_model: str = "deepseek-v4-flash",
+        deepseek_base_url: str = "https://api.deepseek.com",
+        deepseek_timeout: float = 30.0,
+    ) -> str:
+        index = self._load_index()
+        chunks = list(index.chunks.values())
+        status_counts: dict[str, int] = {}
+        duplicates: dict[str, list[str]] = {}
+        missing_chunks: list[str] = []
+        dirty_chunks: list[dict[str, str]] = []
+        hot_chunks: list[dict[str, Any]] = []
+        for chunk in chunks:
+            status = self._freshness_status(chunk)
+            status_counts[status] = status_counts.get(status, 0) + 1
+            duplicates.setdefault(self._signature(chunk.files), []).append(chunk.id)
+            hot_chunks.append(
+                {
+                    "id": chunk.id,
+                    "status": status,
+                    "access_count": chunk.access_count,
+                    "tags": chunk.tags,
+                }
+            )
+            if status == "missing":
+                missing_chunks.append(chunk.id)
+            if status in {"dirty_files", "dirty_dirs", "cross_branch", "invalidated"}:
+                dirty_chunks.append({"id": chunk.id, "status": status})
+
+        hot_chunks.sort(key=lambda item: item["access_count"], reverse=True)
+        duplicate_groups = [sorted(ids) for ids in duplicates.values() if len(ids) > 1]
+
+        sample = self._select_benchmark_chunk(chunks)
+        sample_report = self._benchmark_sample(sample) if sample else None
+        deepseek_report = None
+        if sample_report and deepseek_api_key:
+            deepseek_report = self._deepseek_benchmark(
+                sample_report,
+                api_key=deepseek_api_key,
+                model=deepseek_model,
+                base_url=deepseek_base_url,
+                timeout=deepseek_timeout,
+            )
+
+        payload = {
+            "project": str(self.project_root),
+            "chunks": len(chunks),
+            "status_counts": status_counts,
+            "hot_chunks": hot_chunks[:5],
+            "duplicate_groups": duplicate_groups,
+            "missing_chunks": missing_chunks,
+            "dirty_chunks": dirty_chunks[:10],
+            "benchmark": sample_report,
+            "deepseek": deepseek_report,
+        }
+
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+        lines = [
+            f"project: {payload['project']}",
+            f"chunks: {payload['chunks']}",
+            f"status_counts: {json.dumps(status_counts, ensure_ascii=False, sort_keys=True)}",
+        ]
+        if sample_report:
+            lines.extend(
+                [
+                    "benchmark:",
+                    f"- chunk: {sample_report['chunk_id']}",
+                    f"- source_chars: {sample_report['source_chars']}",
+                    f"- lookup_chars: {sample_report['lookup_chars']}",
+                    f"- estimated_source_tokens: {sample_report['estimated_source_tokens']}",
+                    f"- estimated_lookup_tokens: {sample_report['estimated_lookup_tokens']}",
+                    f"- estimated_saved_tokens: {sample_report['estimated_saved_tokens']}",
+                    f"- estimated_savings_percent: {sample_report['estimated_savings_percent']:.1f}%",
+                ]
+            )
+        else:
+            lines.append("benchmark: none")
+        if deepseek_report:
+            lines.extend(
+                [
+                    "deepseek:",
+                    f"- baseline_prompt_tokens: {deepseek_report['baseline_prompt_tokens']}",
+                    f"- cached_prompt_tokens: {deepseek_report['cached_prompt_tokens']}",
+                    f"- saved_prompt_tokens: {deepseek_report['saved_prompt_tokens']}",
+                    f"- savings_percent: {deepseek_report['savings_percent']:.1f}%",
+                    f"- model: {deepseek_report['model']}",
+                ]
+            )
+        if duplicate_groups:
+            lines.append(f"duplicate_groups: {duplicate_groups}")
+        if missing_chunks:
+            lines.append(f"missing_chunks: {missing_chunks}")
+        if dirty_chunks:
+            lines.append(f"dirty_chunks: {dirty_chunks}")
+        return "\n".join(lines) + "\n"
+
     def invalidate(
         self,
         all_: bool = False,
@@ -392,6 +494,142 @@ class ExploreCache:
             if line.strip() and not line.startswith("#"):
                 return line.strip()
         return ""
+
+    def _select_benchmark_chunk(self, chunks: list[ChunkRecord]) -> ChunkRecord | None:
+        eligible = [chunk for chunk in chunks if self._freshness_status(chunk) != "missing"]
+        if not eligible:
+            return None
+        eligible.sort(
+            key=lambda chunk: (
+                chunk.access_count,
+                self._estimate_source_chars(chunk),
+                -len(chunk.files),
+            ),
+            reverse=True,
+        )
+        return eligible[0]
+
+    def _estimate_source_chars(self, chunk: ChunkRecord) -> int:
+        return sum(len(self._safe_read_file(file)) for file in chunk.files)
+
+    def _safe_read_file(self, relpath: str) -> str:
+        path = self.project_root / relpath
+        if not path.exists() or not path.is_file():
+            return ""
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    def _lookup_preview(self, query: str, max_chunks: int = 1) -> str:
+        index = self._load_index()
+        selected = self._rank_chunks(index, query)[:max_chunks]
+        blocks = []
+        for score, chunk, status in selected:
+            body = self._read_chunk_body(chunk)
+            blocks.append(
+                f"## {chunk.id} [{status}] score={score:.2f}\n"
+                f"- files: {', '.join(chunk.files)}\n"
+                f"- tags: {', '.join(chunk.tags)}\n\n"
+                f"{body.strip()}\n"
+            )
+        return "\n".join(blocks).strip() + "\n"
+
+    def _rank_chunks(self, index: IndexData, query: str) -> list[tuple[float, ChunkRecord, str]]:
+        candidates = []
+        for chunk in index.chunks.values():
+            status = self._freshness_status(chunk)
+            score = self._score_chunk(chunk, query, status)
+            candidates.append((score, chunk, status))
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates
+
+    def _benchmark_query(self, chunk: ChunkRecord) -> str:
+        parts = []
+        parts.extend(chunk.tags[:5])
+        parts.extend(Path(file).stem for file in chunk.files[:3])
+        summary = self._chunk_summary(chunk)
+        if summary:
+            parts.append(summary)
+        return " ".join(parts).strip()
+
+    def _benchmark_sample(self, chunk: ChunkRecord) -> dict[str, Any]:
+        query = self._benchmark_query(chunk)
+        source_chars = self._estimate_source_chars(chunk)
+        lookup_text = self._lookup_preview(query, max_chunks=1)
+        lookup_chars = len(lookup_text)
+        source_tokens = self._estimate_tokens(source_chars)
+        lookup_tokens = self._estimate_tokens(lookup_chars)
+        saved_tokens = max(0.0, source_tokens - lookup_tokens)
+        savings_percent = 0.0 if source_chars == 0 else max(0.0, (source_chars - lookup_chars) / source_chars * 100)
+        return {
+            "chunk_id": chunk.id,
+            "query": query,
+            "source_chars": source_chars,
+            "lookup_chars": lookup_chars,
+            "estimated_source_tokens": source_tokens,
+            "estimated_lookup_tokens": lookup_tokens,
+            "estimated_saved_tokens": saved_tokens,
+            "estimated_savings_percent": savings_percent,
+            "chunk_status": self._freshness_status(chunk),
+            "chunk_files": chunk.files,
+        }
+
+    def _deepseek_benchmark(
+        self,
+        sample_report: dict[str, Any],
+        *,
+        api_key: str,
+        model: str,
+        base_url: str,
+        timeout: float,
+    ) -> dict[str, Any]:
+        client = DeepSeekClient(api_key=api_key, base_url=base_url, timeout=timeout)
+        system_prompt = "You compare cache-backed code exploration context and return a one-line label."
+        baseline_context = self._build_baseline_context(sample_report["chunk_files"])
+        cached_context = self._lookup_preview(sample_report["query"], max_chunks=1)
+        baseline = client.chat_completions(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"Baseline context:\n{baseline_context}\nReturn OK."},
+            ],
+            max_tokens=8,
+            temperature=0.0,
+            thinking="disabled",
+        )
+        cached = client.chat_completions(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"Cached context:\n{cached_context}\nReturn OK."},
+            ],
+            max_tokens=8,
+            temperature=0.0,
+            thinking="disabled",
+        )
+        saved_prompt_tokens = max(0, baseline.usage.prompt_tokens - cached.usage.prompt_tokens)
+        savings_percent = 0.0
+        if baseline.usage.prompt_tokens:
+            savings_percent = saved_prompt_tokens / baseline.usage.prompt_tokens * 100
+        return {
+            "model": baseline.model,
+            "baseline_prompt_tokens": baseline.usage.prompt_tokens,
+            "cached_prompt_tokens": cached.usage.prompt_tokens,
+            "saved_prompt_tokens": saved_prompt_tokens,
+            "savings_percent": savings_percent,
+            "baseline_total_tokens": baseline.usage.total_tokens,
+            "cached_total_tokens": cached.usage.total_tokens,
+        }
+
+    def _build_baseline_context(self, files: list[str]) -> str:
+        parts = []
+        for file in files:
+            content = self._safe_read_file(file)
+            if not content:
+                continue
+            parts.append(f"## {file}\n{content}")
+        return "\n\n".join(parts)
+
+    def _estimate_tokens(self, chars: int) -> float:
+        return chars / 4.0
 
     def _freshness_status(self, chunk: ChunkRecord) -> str:
         if not (self.project_root / chunk.path).exists():
