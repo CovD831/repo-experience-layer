@@ -63,7 +63,8 @@ class ExploreCacheTests(unittest.TestCase):
             chunk_file = root / write_result["path"]
             chunk_file.unlink()
             payload = json.loads(cache.lookup("login auth", output_format="json"))
-            self.assertEqual(payload["results"][0]["status"], "missing")
+            self.assertEqual(payload["results"], [])
+            self.assertEqual(payload["suppressed_results"][0]["status"], "missing")
 
     def test_sensitive_paths_are_filtered(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,6 +182,137 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("excerpt", mid["results"][0])
             self.assertNotIn("body", mid["results"][0])
             self.assertIn("body", high["results"][0])
+
+    def test_lookup_returns_leaf_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "tree.py").write_text("def tree():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("tree", ["src/tree.py"], tags=["tree"], summary="Tree flow in src/tree.py")
+            payload = json.loads(cache.lookup("tree", output_format="json", detail_level=2))
+            self.assertIn("sections", payload["results"][0])
+            self.assertGreaterEqual(len(payload["results"][0]["sections"]), 1)
+            self.assertIn("title", payload["results"][0]["sections"][0])
+            self.assertIn("excerpt", payload["results"][0]["sections"][0])
+
+    def test_workspace_sensitive_mode_suppresses_warm_or_cross_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            path = root / "src" / "branch.py"
+            path.write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("branch", ["src/branch.py"], tags=["branch"], summary="Branch detail in src/branch.py")
+            path.write_text("value = 2\n", encoding="utf-8")
+            payload = json.loads(cache.lookup("branch", output_format="json", workspace_mode="sensitive"))
+            self.assertEqual(payload["results"], [])
+            self.assertTrue(any(item["suppressed_by"] in {"freshness", "workspace_sensitive"} for item in payload["suppressed_results"]))
+
+    def test_lookup_inject_policy_suppresses_dirty_results_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            target = root / "src" / "feature.py"
+            target.write_text("def feature():\n    return 'hello world'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature lives in src/feature.py")
+            target.write_text("def feature():\n    return 'changed'\n", encoding="utf-8")
+
+            payload = json.loads(cache.lookup("feature", output_format="json"))
+            self.assertEqual(payload["inject_policy"], "fresh_warm_only")
+            self.assertEqual(payload["results"], [])
+            self.assertGreaterEqual(len(payload["suppressed_results"]), 1)
+            self.assertEqual(payload["suppressed_results"][0]["suppressed_by"], "freshness")
+            self.assertEqual(payload["trace"]["selected_suppressed"], len(payload["suppressed_results"]))
+
+    def test_lookup_include_stale_returns_dirty_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            target = root / "src" / "feature.py"
+            target.write_text("def feature():\n    return 'hello world'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature lives in src/feature.py")
+            target.write_text("def feature():\n    return 'changed'\n", encoding="utf-8")
+
+            payload = json.loads(cache.lookup("feature", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(len(payload["results"]), 1)
+            self.assertTrue(payload["results"][0]["injectable"])
+            self.assertEqual(payload["results"][0]["status"], "dirty_files")
+
+    def test_lookup_suppresses_low_relevance_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "auth.py").write_text("AUTH = True\n", encoding="utf-8")
+            (root / "src" / "misc.py").write_text("MISC = True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("auth flow", ["src/auth.py"], tags=["auth", "login"], summary="Auth login flow lives in src/auth.py")
+            cache.write("misc note", ["src/misc.py"], tags=["misc"], summary="Misc implementation note for background tasks")
+
+            payload = json.loads(cache.lookup("auth login", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(len(payload["results"]), 1)
+            self.assertEqual(payload["results"][0]["files"], ["src/auth.py"])
+            self.assertTrue(any(item["suppressed_by"] == "low_relevance" for item in payload["suppressed_results"]))
+
+    def test_lookup_suppresses_conflicts_and_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "feature.py").write_text("FEATURE = True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            first = cache.write("feature v1", ["src/feature.py"], tags=["feature"], summary="Feature implementation overview in src/feature.py")
+            second = cache.write("feature v2", ["src/feature.py", "src/feature.py"], tags=["feature"], summary="Feature implementation overview in src/feature.py with extra detail")
+            cache.compare_chunks(first["id"], second["id"], "duplicate", 0.99, "same information")
+            cache.relations.add_relation(first["id"], second["id"], relation="conflicts", reason="contradiction")
+
+            payload = json.loads(cache.lookup("feature", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(payload["results"], [])
+            suppressed_by = {item["suppressed_by"] for item in payload["suppressed_results"]}
+            self.assertIn("conflict", suppressed_by)
 
     def test_session_summary_and_observe_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -475,6 +607,104 @@ class ExploreCacheTests(unittest.TestCase):
                 global_lines = generate_global_config("codex")
                 self.assertTrue(any("Verify MCP connection" in line for line in global_lines))
                 self.assertTrue(any(str(home / ".codex" / "mcp.json") in line or "~/.codex/mcp.json" in line for line in global_lines))
+
+    def test_claude_code_config_includes_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+
+            with patch("pathlib.Path.home", return_value=home):
+                lines = generate_config("claude-code", str(project), global_mode=False)
+                self.assertTrue(any(".claude/settings.json" in line for line in lines))
+                settings_path = project / ".claude" / "settings.json"
+                self.assertTrue(settings_path.exists())
+                payload = json.loads(settings_path.read_text(encoding="utf-8"))
+                self.assertIn("hooks", payload)
+                self.assertIn("SessionStart", payload["hooks"])
+                self.assertIn("UserPromptSubmit", payload["hooks"])
+                self.assertIn("Stop", payload["hooks"])
+                self.assertIn("SessionEnd", payload["hooks"])
+                self.assertIn("PreToolUse", payload["hooks"])
+                self.assertEqual(payload["hooks"]["PreToolUse"][0]["matcher"], "write")
+
+    def test_claude_hook_reminder_state_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/a.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/b.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/c.py"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            from explore_cache.claude_hooks import _should_remind
+
+            should_remind, evidence = _should_remind(transcript)
+            self.assertTrue(should_remind)
+            self.assertEqual(evidence["read_count"], 3)
+
+    def test_claude_code_config_merges_existing_hooks(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            settings_path = project / ".claude" / "settings.json"
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "enabledMcpjsonServers": ["existing"],
+                        "hooks": {
+                            "SessionStart": [
+                                {
+                                    "matcher": "existing-*",
+                                    "hooks": [
+                                        {
+                                            "type": "command",
+                                            "command": "existing-session-start",
+                                        }
+                                    ],
+                                }
+                            ],
+                            "PreToolUse": [
+                                {
+                                    "matcher": "Write",
+                                    "hooks": [
+                                        {
+                                            "type": "command",
+                                            "command": "existing-write-hook",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            with patch("pathlib.Path.home", return_value=home):
+                generate_config("claude-code", str(project), global_mode=False)
+
+            payload = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertIn("existing", payload["enabledMcpjsonServers"])
+            self.assertIn("explore-cache", payload["enabledMcpjsonServers"])
+            session_entries = payload["hooks"]["SessionStart"]
+            self.assertEqual(len(session_entries), 2)
+            self.assertIn("existing-session-start", json.dumps(session_entries))
+            self.assertIn("python3 -m explore_cache.claude_hooks", json.dumps(session_entries))
+            pretool_entries = payload["hooks"]["PreToolUse"]
+            self.assertEqual(len(pretool_entries), 2)
+            self.assertIn("existing-write-hook", json.dumps(pretool_entries))
+            self.assertIn("python3 -m explore_cache.claude_hooks", json.dumps(pretool_entries))
 
     def test_mcp_server_rejects_invalid_requests(self):
         with tempfile.TemporaryDirectory() as tmp:

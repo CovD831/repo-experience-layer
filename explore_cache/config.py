@@ -25,7 +25,64 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
                 }
             },
             ".claude/settings.json": lambda: {
-                "enabledMcpjsonServers": ["explore-cache"]
+                "enabledMcpjsonServers": ["explore-cache"],
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 -m explore_cache.claude_hooks",
+                                }
+                            ],
+                        }
+                    ],
+                    "UserPromptSubmit": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 -m explore_cache.claude_hooks",
+                                }
+                            ],
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 -m explore_cache.claude_hooks",
+                                }
+                            ],
+                        }
+                    ],
+                    "SessionEnd": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 -m explore_cache.claude_hooks",
+                                }
+                            ],
+                        }
+                    ],
+                    "PreToolUse": [
+                        {
+                            "matcher": "write",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 -m explore_cache.claude_hooks",
+                                }
+                            ],
+                        }
+                    ],
+                },
             },
         },
         "instructions": [
@@ -291,7 +348,9 @@ def _merge_settings(existing: dict, updates: dict) -> dict:
     """Merge updates into existing settings, preserving user customizations."""
     result = dict(existing)
     for key, value in updates.items():
-        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+        if key == "hooks" and isinstance(result.get(key), dict) and isinstance(value, dict):
+            result[key] = _merge_hooks(result[key], value)
+        elif key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _merge_settings(result[key], value)
         elif key == "enabledMcpjsonServers" and isinstance(result.get(key), list):
             merged = list(result[key])
@@ -302,6 +361,26 @@ def _merge_settings(existing: dict, updates: dict) -> dict:
         else:
             result[key] = value
     return result
+
+
+def _merge_hooks(existing: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    """Append hook definitions by event while avoiding duplicates."""
+    merged: dict[str, Any] = {}
+    for event_name, entries in existing.items():
+        merged[event_name] = list(entries) if isinstance(entries, list) else entries
+
+    for event_name, entries in updates.items():
+        current = merged.get(event_name, [])
+        if not isinstance(current, list):
+            current = []
+        incoming = list(entries) if isinstance(entries, list) else []
+        combined = current[:]
+        for entry in incoming:
+            if entry not in combined:
+                combined.append(entry)
+        merged[event_name] = combined
+
+    return merged
 
 
 # ── Global config generation ───────────────────────────────────────────
