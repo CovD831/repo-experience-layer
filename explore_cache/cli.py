@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 from .core import ExploreCache
+from .mcp_server import ExploreCacheMCPServer
+from .config import generate_config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,6 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-chunks", type=int, default=3)
     p.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p.add_argument("--session-id")
+    p.add_argument("--detail-level", type=int, default=1)
+    p.add_argument("--expand-chunk", action="append", dest="expand_chunks")
+    p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
 
     p = sub.add_parser("status")
     p.add_argument("--project", default=".")
@@ -83,7 +88,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=".")
     p.add_argument("--session-id", required=True)
 
+    p = sub.add_parser("session-summary")
+    p.add_argument("--project", default=".")
+    p.add_argument("--session-id", required=True)
+    p.add_argument("--format", choices=["json", "text"], default="json")
+
+    p = sub.add_parser("observe")
+    p.add_argument("--project", default=".")
+    p.add_argument("--task")
+    p.add_argument("--session-id")
+    p.add_argument("--lookup-query")
+    p.add_argument("--events", default="[]")
+    p.add_argument("--files", nargs="*")
+    p.add_argument("--tags", nargs="*")
+    p.add_argument("--summary")
+    p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
+    p.add_argument("--auto-end", action="store_true")
+    p.add_argument("--no-cache", action="store_true")
+
+    p = sub.add_parser("config")
+    p.add_argument("--agent", required=True, choices=["claude-code", "cursor", "windsurf", "copilot", "all"])
+    p.add_argument("--project", default=".")
+
+    p = sub.add_parser("verify")
+    p.add_argument("--project", default=".")
+    p.add_argument("--scenario", choices=["full", "quiet", "recall"], default="full")
+    p.add_argument("--format", choices=["json", "text"], default="json")
+
     p = sub.add_parser("mcp-tools")
+    p.add_argument("--project", default=".")
+    p.add_argument("--serve", action="store_true")
     return parser
 
 
@@ -91,10 +125,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "mcp-tools":
+        if args.serve:
+            return ExploreCacheMCPServer(args.project).serve()
         print(json.dumps(tools_manifest(), indent=2, ensure_ascii=False))
         return 0
 
     cache = ExploreCache(args.project)
+    if args.command == "config":
+        output = generate_config(args.agent, args.project)
+        print("\n".join(output))
+        return 0
     if args.command == "init":
         result = cache.init()
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -107,16 +147,27 @@ def main(argv: list[str] | None = None) -> int:
             query = Path(args.query_file).read_text(encoding="utf-8")
         if not query:
             query = ""
-        output = cache.lookup(query, args.max_chunks, args.format)
+        output = cache.lookup(
+            query,
+            args.max_chunks,
+            args.format,
+            detail_level=args.detail_level,
+            expand_chunk_ids=args.expand_chunks or [],
+            feedback_level=args.feedback_level,
+            session_id=args.session_id,
+        )
         sys.stdout.write(output)
-        if args.session_id:
+        if args.session_id and args.feedback_level != "off":
             cache.record_session_event(
                 args.session_id,
-                "lookup",
+                "lookup_rendered",
                 {
                     "query": query,
                     "max_chunks": args.max_chunks,
                     "format": args.format,
+                    "detail_level": args.detail_level,
+                    "feedback_level": args.feedback_level,
+                    "expand_chunks": args.expand_chunks or [],
                     "output_chars": len(output),
                 },
             )
@@ -162,21 +213,43 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "session-show":
         session = cache._load_session(args.session_id)
         print(json.dumps(session.to_dict(), indent=2, ensure_ascii=False))
+    elif args.command == "session-summary":
+        print(cache.session_summary(args.session_id, output_format=args.format))
+    elif args.command == "observe":
+        payload = json.loads(args.events)
+        result = cache.observe_and_maybe_write(
+            task=args.task,
+            session_id=args.session_id,
+            events=payload,
+            files=args.files,
+            tags=args.tags,
+            summary=args.summary,
+            lookup_query=args.lookup_query,
+            feedback_level=args.feedback_level,
+            auto_end=args.auto_end,
+            no_cache=args.no_cache,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "verify":
+        result = cache.verify_effect(args.scenario, output_format=args.format)
+        print(result)
     return 0
 
 
 def tools_manifest() -> dict:
     return {
         "tools": [
-            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer"}},
-            {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string"}},
+            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]"}},
+            {"name": "session-summary", "input": {"session_id": "string"}},
+            {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "auto_end": "boolean"}},
+            {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},
             {"name": "status", "input": {"show": "string", "list": "boolean", "rebuild_index": "boolean"}},
             {"name": "stats", "input": {"format": "text|json"}},
             {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
             {"name": "session-start", "input": {"task": "string", "agent_role": "string", "parent_session_id": "string", "source": "string"}},
             {"name": "session-event", "input": {"session_id": "string", "type": "string", "payload": "json"}},
-            {"name": "session-end", "input": {"session_id": "string", "files": "string[]", "tags": "string[]", "summary": "string"}},
+            {"name": "session-end", "input": {"session_id": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},
             {"name": "session-show", "input": {"session_id": "string"}},
         ]
     }

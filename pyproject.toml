@@ -7,13 +7,14 @@ name = "explore-cache"
 version = "0.1.0"
 description = "Local persistent exploration cache for coding agents"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.7"
 license = {text = "MIT"}
 authors = [{name = "Codex"}]
 dependencies = []
 
 [project.scripts]
 explore-cache = "explore_cache.cli:main"
+explore-cache-mcp = "explore_cache.mcp_entry:main"
 
 [tool.setuptools]
 packages = ["explore_cache"]
