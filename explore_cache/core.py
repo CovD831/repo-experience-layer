@@ -10,6 +10,12 @@ from typing import Any
 
 from .deepseek import DeepSeekClient
 from .git_utils import any_path_matches, git_context, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
+from .relations import RelationStore
+from .relations import (
+    RELATION_CONFLICTS,
+    RELATION_DUPLICATE,
+    RELATION_SUPERSEDES,
+)
 from .security import filter_sensitive_paths, is_sensitive_path, path_prefix, sanitize_summary, slugify
 from .storage import (
     INDEX_VERSION,
@@ -24,6 +30,8 @@ from .storage import (
     parse_markdown_frontmatter,
     SessionRecord,
 )
+from .storage.sqlite_store import SqliteStore, _sanitize_fts, FTS_BM25_FLOOR
+from .sync import SyncManager
 
 
 def _now() -> str:
@@ -36,6 +44,19 @@ def _fingerprint(path: Path) -> str:
 
 
 class ExploreCache:
+    SQLITE_AVAILABLE = True  # Set to False if sqlite import fails
+    INJECT_POLICIES = {"fresh_only", "fresh_warm_only", "include_stale"}
+    WORKSPACE_MODES = {"default", "sensitive"}
+    SECTION_NAME_ALIASES = {
+        "summary": "summary",
+        "task": "task",
+        "key files": "key_files",
+        "tags": "tags",
+        "decisions / notes": "decisions",
+        "decisions": "decisions",
+        "details": "details",
+    }
+
     def __init__(self, project_root: str):
         self.project_root = Path(project_root).resolve()
         self.cache_dir = self.project_root / "explore-cache"
@@ -44,6 +65,21 @@ class ExploreCache:
         self.lock_path = self.cache_dir / ".lock"
         self.sessions_dir = self.cache_dir / "sessions"
         self.ctx = git_context(str(self.project_root))
+        self.relations = RelationStore(self.cache_dir)
+        self.sqlite = self._init_sqlite()
+        self.sync = SyncManager(self.cache_dir)
+
+    def _init_sqlite(self) -> SqliteStore | None:
+        """Initialize SQLite store, falling back gracefully if unavailable."""
+        try:
+            return SqliteStore(self.cache_dir)
+        except Exception:
+            return None
+
+    def _sync_sqlite_from_index(self, index: IndexData) -> None:
+        """Sync file-based chunks into SQLite if available."""
+        if self.sqlite:
+            self.sqlite.sync_from_file_index(index.chunks, project_root=self.project_root)
 
     def init(self) -> dict[str, Any]:
         self.chunks_dir.mkdir(parents=True, exist_ok=True)
@@ -57,6 +93,8 @@ class ExploreCache:
             )
             self._save_index(index)
         self._ensure_git_exclude()
+        index = self._load_index()
+        self._sync_sqlite_from_index(index)
         return {"project_root": str(self.project_root), "cache_dir": str(self.cache_dir)}
 
     def start_session(
@@ -175,6 +213,7 @@ class ExploreCache:
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
+        candidates = self._detect_candidates(chunk_id, index)
         return {
             "decision": "written" if not existing else "updated",
             "reason": "ok",
@@ -184,6 +223,8 @@ class ExploreCache:
             "path": str(chunk_path),
             "tags": tags,
             "files": sanitized_files,
+            "candidates": candidates,
+            "judgment_required": len(candidates) > 0,
         }
 
     def auto_write(
@@ -212,17 +253,40 @@ class ExploreCache:
         expand_chunk_ids: list[str] | None = None,
         feedback_level: str = "quiet",
         session_id: str | None = None,
+        inject_policy: str = "fresh_warm_only",
+        workspace_mode: str = "default",
     ) -> str:
+        if inject_policy not in self.INJECT_POLICIES:
+            raise ValueError(f"invalid inject_policy: {inject_policy}")
+        if workspace_mode not in self.WORKSPACE_MODES:
+            raise ValueError(f"invalid workspace_mode: {workspace_mode}")
         index = self._load_index()
-        candidates = self._rank_chunks(index, query)
-        selected, trace, extras = self._select_with_budget(
+        if " " in query or len(query) >= 4:
+            candidates = self._rank_chunks_fts(index, query)
+        else:
+            candidates = self._rank_chunks(index, query)
+        injectables, suppressed_prefilter = self._apply_injection_policy(
             candidates,
+            query=query,
+            inject_policy=inject_policy,
+            workspace_mode=workspace_mode,
+        )
+        selected, trace, extras = self._select_with_budget(
+            injectables,
             max_chunks=max_chunks,
             detail_level=detail_level,
             expand_chunk_ids=expand_chunk_ids or [],
         )
+        leaf_trace = self._build_leaf_trace(selected, query, detail_level, expand_chunk_ids or [])
+        trace["leaf_trace"] = leaf_trace
+        suppressed_budget = self._budget_suppressed(trace, extras)
+        suppressed_selected = suppressed_prefilter + suppressed_budget
         suggested_next_action = self._suggest_lookup_next_action(selected, extras, detail_level)
         trace["suggested_next_action"] = suggested_next_action
+        trace["selected_injected"] = len(selected)
+        trace["selected_suppressed"] = len(suppressed_selected)
+        if suppressed_selected:
+            trace["suppressed_results"] = suppressed_selected
         for _, chunk, _ in selected:
             self._touch_chunk(index, chunk.id)
         self._save_index(index)
@@ -236,6 +300,8 @@ class ExploreCache:
         if output_format == "json":
             payload = {
                 "query": query,
+                "inject_policy": inject_policy,
+                "workspace_mode": workspace_mode,
                 "trace": debug_trace,
                 "user_trace": user_trace,
                 "debug_trace": debug_trace,
@@ -252,9 +318,11 @@ class ExploreCache:
                         "tags": chunk.tags,
                         "status": status,
                         "score": score,
+                        "injectable": True,
                         "summary": self._chunk_summary(chunk),
                         "reason": self._chunk_reason(chunk, query, status),
                         "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
+                        "sections": leaf_trace.get(chunk.id, []),
                         **(
                             {"body": self._read_chunk_body(chunk)}
                             if detail_level >= 3 or chunk.id in (expand_chunk_ids or [])
@@ -269,6 +337,7 @@ class ExploreCache:
                     for score, chunk, status in selected
                 ],
                 "more_candidates": extras,
+                "suppressed_results": suppressed_selected,
             }
             if session_id:
                 self.record_session_event(
@@ -281,6 +350,9 @@ class ExploreCache:
                         "feedback_level": feedback_level,
                         "result_count": len(selected),
                         "more_candidates": len(extras),
+                        "suppressed_results": len(suppressed_selected),
+                        "inject_policy": inject_policy,
+                        "workspace_mode": workspace_mode,
                         "output_format": output_format,
                     },
                 )
@@ -299,9 +371,21 @@ class ExploreCache:
             blocks.append(f"## Trace\n{json.dumps(trace, ensure_ascii=False, indent=2)}\n")
         for score, chunk, status in selected:
             reason = self._chunk_reason(chunk, query, status)
-            body = self._read_chunk_body(chunk) if detail_level >= 3 or chunk.id in (expand_chunk_ids or []) else ""
-            excerpt = self._chunk_excerpt(chunk) if detail_level >= 2 and not body else ""
-            excerpt_part = f"{excerpt.strip()}\n\n" if excerpt else ""
+            sections = leaf_trace.get(chunk.id, [])
+            excerpt_part = ""
+            body_part = ""
+            if detail_level >= 2:
+                rendered = []
+                for section in sections:
+                    rendered.append(f"### {section['title']}\n{self._render_leaf_excerpt(section)}")
+                excerpt_part = "\n\n".join(rendered).strip()
+                if excerpt_part:
+                    excerpt_part += "\n\n"
+            if detail_level >= 3 or chunk.id in (expand_chunk_ids or []):
+                rendered_body = []
+                for section in sections:
+                    rendered_body.append(f"### {section['title']}\n{self._render_leaf_body(section)}")
+                body_part = "\n\n".join(rendered_body).strip()
             blocks.append(
                 f"## {chunk.id} [{status}] score={score:.2f}\n"
                 f"- files: {', '.join(chunk.files)}\n"
@@ -309,7 +393,7 @@ class ExploreCache:
                 f"- accessed: {chunk.access_count}\n\n"
                 f"- why: {reason}\n"
                 f"{excerpt_part}"
-                f"{body.strip()}\n"
+                f"{body_part}\n"
             )
         if extras:
             blocks.append(
@@ -319,6 +403,14 @@ class ExploreCache:
                     for item in extras
                 )
                 + "\n"
+            )
+        if suppressed_selected:
+            counts: dict[str, int] = {}
+            for item in suppressed_selected:
+                counts[item["status"]] = counts.get(item["status"], 0) + 1
+            counts_text = ", ".join(f"{status}={count}" for status, count in sorted(counts.items()))
+            blocks.append(
+                f"## Suppressed matches\n- {len(suppressed_selected)} matches suppressed under policy `{inject_policy}`: {counts_text}\n"
             )
         if session_id:
             self.record_session_event(
@@ -331,6 +423,9 @@ class ExploreCache:
                     "feedback_level": feedback_level,
                     "result_count": len(selected),
                     "more_candidates": len(extras),
+                    "suppressed_results": len(suppressed_selected),
+                    "inject_policy": inject_policy,
+                    "workspace_mode": workspace_mode,
                     "output_format": output_format,
                 },
             )
@@ -817,6 +912,98 @@ class ExploreCache:
             lines.extend(["", "# Tags", ", ".join(f"`{tag}`" for tag in tags)])
         return "\n".join(lines)
 
+    def _parse_sections(self, body: str) -> list[dict[str, Any]]:
+        sections: list[dict[str, Any]] = []
+        current: dict[str, Any] | None = None
+        current_lines: list[str] = []
+        for line in body.splitlines():
+            if line.startswith("#"):
+                if current is not None:
+                    current["content"] = "\n".join(current_lines).strip()
+                    sections.append(current)
+                title = line.lstrip("#").strip()
+                current = {
+                    "title": title,
+                    "slug": self.SECTION_NAME_ALIASES.get(title.lower(), slugify(title) or "section"),
+                    "content": "",
+                    "children": [],
+                }
+                current_lines = []
+                continue
+            if current is None:
+                continue
+            current_lines.append(line)
+        if current is not None:
+            current["content"] = "\n".join(current_lines).strip()
+            sections.append(current)
+        return sections
+
+    def _section_score(self, section: dict[str, Any], query_tokens: set[str]) -> float:
+        content = section.get("content", "")
+        title = section.get("title", "")
+        tokens = set(_tokenize(title)) | set(_tokenize(content))
+        overlap = len(query_tokens & tokens)
+        if overlap:
+            return overlap * 2.5 + min(len(content) / 160.0, 1.0)
+        return min(len(content) / 300.0, 0.5)
+
+    def _select_leaf_sections(
+        self,
+        chunk: ChunkRecord,
+        query: str,
+        detail_level: int,
+        expand_chunk: bool = False,
+    ) -> list[dict[str, Any]]:
+        body = self._read_chunk_body(chunk)
+        sections = self._parse_sections(body)
+        if not sections:
+            return [{"title": "Body", "slug": "body", "content": body.strip(), "score": 0.0}]
+        if detail_level >= 3 or expand_chunk:
+            return sections
+        query_tokens = set(_tokenize(query))
+        scored = [
+            (self._section_score(section, query_tokens), idx, section)
+            for idx, section in enumerate(sections)
+        ]
+        scored.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+        selected: list[dict[str, Any]] = []
+        for score, _, section in scored:
+            if not selected:
+                selected.append({**section, "score": score})
+                continue
+            if len(selected) >= 3:
+                break
+            if score <= 0 and selected[0]["score"] > 0:
+                continue
+            if score < max(0.35, selected[0]["score"] * 0.45):
+                continue
+            selected.append({**section, "score": score})
+        if not selected:
+            selected.append({**scored[0][2], "score": scored[0][0]})
+        return selected
+
+    def _render_leaf_excerpt(self, section: dict[str, Any], max_chars: int = 500) -> str:
+        content = (section.get("content") or "").strip()
+        if not content:
+            return ""
+        parts = []
+        for line in content.splitlines():
+            if not line.strip():
+                continue
+            parts.append(line.strip())
+            if len(" ".join(parts)) >= max_chars:
+                break
+        excerpt = " ".join(parts)
+        if len(excerpt) > max_chars:
+            excerpt = excerpt[: max_chars - 3].rstrip() + "..."
+        return excerpt
+
+    def _render_leaf_body(self, section: dict[str, Any], max_chars: int = 3000) -> str:
+        content = (section.get("content") or "").strip()
+        if len(content) <= max_chars:
+            return content
+        return content[: max_chars - 3].rstrip() + "..."
+
     def _find_existing_by_signature(self, index: IndexData, signature: str) -> ChunkRecord | None:
         for chunk in index.chunks.values():
             if self._signature(chunk.files) == signature:
@@ -915,6 +1102,203 @@ class ExploreCache:
         trace["final"] = {"selected_chunks": len(selected), "used_chars": used_chars, "more_candidates": len(extras)}
         return selected, trace, extras
 
+    def _build_leaf_trace(
+        self,
+        selected: list[tuple[float, ChunkRecord, str]],
+        query: str,
+        detail_level: int,
+        expand_chunk_ids: list[str],
+    ) -> dict[str, list[dict[str, Any]]]:
+        leaf_trace: dict[str, list[dict[str, Any]]] = {}
+        for _, chunk, _ in selected:
+            sections = self._select_leaf_sections(
+                chunk,
+                query,
+                detail_level,
+                expand_chunk=chunk.id in expand_chunk_ids,
+            )
+            leaf_trace[chunk.id] = [
+                {
+                    "title": section["title"],
+                    "slug": section["slug"],
+                    "score": section.get("score", 0.0),
+                    "excerpt": self._render_leaf_excerpt(section),
+                    "expanded": detail_level >= 3 or chunk.id in expand_chunk_ids,
+                }
+                for section in sections
+            ]
+        return leaf_trace
+
+    def _apply_injection_policy(
+        self,
+        candidates: list[tuple[float, ChunkRecord, str]],
+        *,
+        query: str,
+        inject_policy: str,
+        workspace_mode: str,
+    ) -> tuple[list[tuple[float, ChunkRecord, str]], list[dict[str, Any]]]:
+        relation_map = self.relations.relation_map_for_chunks([chunk.id for _, chunk, _ in candidates])
+        injectables: list[tuple[float, ChunkRecord, str]] = []
+        suppressed: list[dict[str, Any]] = []
+        top_score = candidates[0][0] if candidates else 0.0
+        duplicate_winners = self._choose_duplicate_winners(candidates, relation_map)
+
+        for score, chunk, status in candidates:
+            suppression = self._suppression_reason(
+                chunk,
+                status,
+                score,
+                top_score,
+                inject_policy,
+                workspace_mode,
+                relation_map.get(chunk.id, []),
+                duplicate_winners,
+                query=query,
+            )
+            if suppression is None:
+                injectables.append((score, chunk, status))
+                continue
+            suppressed.append(
+                {
+                    "id": chunk.id,
+                    "path": chunk.path,
+                    "status": status,
+                    "score": score,
+                    "injectable": False,
+                    "suppressed_by": suppression,
+                    "reason": self._chunk_reason(chunk, query, status),
+                }
+            )
+        return injectables, suppressed
+
+    def _suppression_reason(
+        self,
+        chunk: ChunkRecord,
+        status: str,
+        score: float,
+        top_score: float,
+        inject_policy: str,
+        workspace_mode: str,
+        relations,
+        duplicate_winners: set[str],
+        *,
+        query: str,
+    ) -> str | None:
+        if self._is_low_quality_chunk(chunk):
+            return "low_quality"
+        if self._should_force_stale_suppression(chunk, workspace_mode):
+            return "workspace_sensitive"
+        if not self._status_allowed_by_policy(status, inject_policy, workspace_mode, chunk):
+            return "freshness"
+        relation_reason = self._relation_suppression_reason(chunk, relations, duplicate_winners)
+        if relation_reason:
+            return relation_reason
+        if self._is_low_relevance(chunk, score, top_score, query):
+            return "low_relevance"
+        return None
+
+    def _status_allowed_by_policy(self, status: str, inject_policy: str, workspace_mode: str, chunk: ChunkRecord) -> bool:
+        if inject_policy == "include_stale":
+            return True
+        if inject_policy == "fresh_only":
+            return status == "fresh"
+        if inject_policy == "fresh_warm_only":
+            if workspace_mode == "sensitive" and status in {"warm", "cross_branch"}:
+                return False
+            return status in {"fresh", "warm"}
+        return False
+
+    def _is_low_relevance(self, chunk: ChunkRecord, score: float, top_score: float, query: str) -> bool:
+        query_tokens = set(_tokenize(query))
+        overlap = self._query_overlap_count(chunk, query_tokens) if query_tokens else 0
+        if query_tokens and overlap <= 0:
+            return True
+        if overlap > 0:
+            return False
+        if top_score <= 0:
+            return False
+        if query.strip() and len(_tokenize(query)) >= 2 and score < 1.2:
+            return True
+        return score < 0.35 or score < top_score * 0.35
+
+    def _query_overlap_count(self, chunk: ChunkRecord, query_tokens: set[str]) -> int:
+        chunk_tokens = set(chunk.tags)
+        chunk_tokens.update(token for file in chunk.files for token in _tokenize(file))
+        chunk_tokens.update(token for directory in chunk.dirs for token in _tokenize(directory))
+        chunk_tokens.update(_tokenize(self._chunk_summary(chunk)))
+        return len(query_tokens & chunk_tokens)
+
+    def _is_low_quality_chunk(self, chunk: ChunkRecord) -> bool:
+        summary = self._chunk_summary(chunk).strip()
+        if len(summary) < 12:
+            return True
+        body = self._read_chunk_body(chunk).strip()
+        return not body
+
+    def _should_force_stale_suppression(self, chunk: ChunkRecord, workspace_mode: str) -> bool:
+        if workspace_mode != "sensitive":
+            return False
+        return chunk.invalidated or not chunk.files or not chunk.dirs
+
+    def _relation_suppression_reason(self, chunk: ChunkRecord, relations, duplicate_winners: set[str]) -> str | None:
+        for relation in relations:
+            if relation.relation == RELATION_CONFLICTS:
+                return "conflict"
+            if relation.relation == RELATION_SUPERSEDES and relation.source_id == chunk.id:
+                return "superseded"
+        if chunk.id not in duplicate_winners:
+            for relation in relations:
+                if relation.relation == RELATION_DUPLICATE:
+                    return "duplicate"
+        return None
+
+    def _choose_duplicate_winners(self, candidates, relation_map) -> set[str]:
+        winners = {chunk.id for _, chunk, _ in candidates}
+        best_by_pair: dict[frozenset[str], str] = {}
+        chunk_by_id = {chunk.id: chunk for _, chunk, _ in candidates}
+        for chunk_id, relations in relation_map.items():
+            for relation in relations:
+                if relation.relation != RELATION_DUPLICATE:
+                    continue
+                pair = frozenset({relation.source_id, relation.target_id})
+                if len(pair) != 2:
+                    continue
+                ids = list(pair)
+                first = chunk_by_id.get(ids[0])
+                second = chunk_by_id.get(ids[1])
+                if not first or not second:
+                    continue
+                winner = self._prefer_chunk(first, second).id
+                best_by_pair[pair] = winner
+        for pair, winner in best_by_pair.items():
+            for chunk_id in pair:
+                if chunk_id != winner:
+                    winners.discard(chunk_id)
+        return winners
+
+    def _prefer_chunk(self, left: ChunkRecord, right: ChunkRecord) -> ChunkRecord:
+        left_key = (left.updated_at or "", left.access_count, left.id)
+        right_key = (right.updated_at or "", right.access_count, right.id)
+        return left if left_key >= right_key else right
+
+    def _budget_suppressed(self, trace: dict[str, Any], extras: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        suppressed: list[dict[str, Any]] = []
+        decision_map = {item.get("id"): item for item in extras}
+        for decision in trace.get("decisions", []):
+            if decision.get("action") != "skip":
+                continue
+            item = decision_map.get(decision.get("chunk_id"))
+            if not item:
+                continue
+            suppressed.append(
+                {
+                    **item,
+                    "injectable": False,
+                    "suppressed_by": "budget",
+                }
+            )
+        return suppressed
+
     def _estimate_source_chars(self, chunk: ChunkRecord) -> int:
         return sum(len(self._safe_read_file(file)) for file in chunk.files)
 
@@ -943,6 +1327,48 @@ class ExploreCache:
             candidates.append((score, chunk, status))
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates
+
+    def _rank_chunks_fts(
+        self, index: IndexData, query: str
+    ) -> list[tuple[float, ChunkRecord, str]]:
+        """Rank chunks using FTS5 BM25 when SQLite is available."""
+        if not self.sqlite:
+            return self._rank_chunks(index, query)
+
+        try:
+            fts_results = self.sqlite.search(query, limit=20)
+        except Exception:
+            return self._rank_chunks(index, query)
+
+        candidates: list[tuple[float, ChunkRecord, str]] = []
+        for fts_r in fts_results:
+            chunk = index.chunks.get(fts_r.id)
+            if not chunk:
+                continue
+            status = self._freshness_status(chunk)
+            score = fts_r.score + self._status_penalty(status)
+            score += min(chunk.access_count, 10) * 0.4
+            candidates.append((score, chunk, status))
+
+        for chunk_id, chunk in index.chunks.items():
+            if chunk_id not in {c[1].id for c in candidates}:
+                status = self._freshness_status(chunk)
+                score = self._score_chunk(chunk, query, status) * 0.5
+                candidates.append((score, chunk, status))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates
+
+    def _status_penalty(self, status: str) -> float:
+        return {
+            "fresh": 0.0,
+            "warm": -0.5,
+            "cross_branch": -1.0,
+            "dirty_dirs": -2.5,
+            "dirty_files": -3.0,
+            "invalidated": -5.0,
+            "missing": -10.0,
+        }.get(status, -1.0)
 
     def _benchmark_query(self, chunk: ChunkRecord) -> str:
         parts = []
@@ -1126,6 +1552,7 @@ class ExploreCache:
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
+        candidates = self._detect_candidates(chunk_id, index)
         return {
             "decision": "written" if not existing else "updated",
             "reason": "ok",
@@ -1139,6 +1566,8 @@ class ExploreCache:
             "agent_role": session.agent_role,
             "parent_session_id": session.parent_session_id,
             "source": session.source,
+            "candidates": candidates,
+            "judgment_required": len(candidates) > 0,
         }
 
     def _session_has_dirty_overlap(self, files: list[str]) -> bool:
@@ -1463,6 +1892,99 @@ class ExploreCache:
         if len(excerpt) > max_chars:
             excerpt = excerpt[: max_chars - 3].rstrip() + "..."
         return excerpt
+
+    def _detect_candidates(
+        self,
+        chunk_id: str,
+        index: IndexData,
+    ) -> list[dict[str, Any]]:
+        """Detect chunks that may conflict/duplicate the given chunk."""
+        chunk = index.chunks.get(chunk_id)
+        if not chunk:
+            return []
+        rel_index = self.relations._load_index()
+        candidates: list[dict[str, Any]] = []
+        for other_id, other in index.chunks.items():
+            if other_id == chunk_id or other.invalidated:
+                continue
+            score = self.relations._candidate_score(chunk, other)
+            if score >= 0.3:
+                relation_id = self.relations._find_existing_relation_id(
+                    rel_index, chunk_id, other_id
+                )
+                candidates.append({
+                    "id": other_id,
+                    "score": round(score, 3),
+                    "reason": self.relations._candidate_reason(chunk, other, score),
+                    "relation_id": relation_id,
+                })
+        candidates.sort(key=lambda c: c["score"], reverse=True)
+        return candidates[:5]
+
+    def detect_candidates(
+        self,
+        max_insert: int = 50,
+        apply: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Scan all chunks for potential conflicts/duplicates."""
+        return self.relations.scan_candidates(self, max_insert=max_insert, apply=apply)
+
+    def judge_relation(
+        self,
+        relation_id: str,
+        verdict: str,
+        reason: str | None = None,
+        evidence: str | None = None,
+        confidence: float | None = None,
+        judged_by: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Record a verdict on a pending conflict relation."""
+        rel = self.relations.judge_relation(
+            relation_id, verdict, reason, evidence, confidence, judged_by
+        )
+        if not rel:
+            return None
+        return rel.to_dict()
+
+    def compare_chunks(
+        self,
+        source_id: str,
+        target_id: str,
+        relation: str,
+        confidence: float,
+        reasoning: str,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist a verdict between two chunks."""
+        rel = self.relations.compare(
+            source_id, target_id, relation, confidence, reasoning, model
+        )
+        return rel.to_dict()
+
+    def list_relations(
+        self,
+        chunk_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List conflict relations, optionally filtered."""
+        return [r.to_dict() for r in self.relations.list_relations(chunk_id, status)]
+
+    def conflict_stats(self) -> dict[str, Any]:
+        """Get statistics on conflict relations."""
+        return self.relations.stats()
+
+    def sync_export(self) -> dict[str, Any]:
+        """Export new chunks as compressed sync files."""
+        index = self._load_index()
+        return self.sync.export(index.chunks, project_root=self.project_root)
+
+    def sync_import(self, source_dir: str) -> dict[str, Any]:
+        """Import chunks from an exported sync directory."""
+        return self.sync.import_chunks(Path(source_dir))
+
+    def sync_status(self) -> dict[str, Any]:
+        """Return sync status."""
+        return self.sync.status()
 
 
 def _normalize_relpath(path: str) -> str:

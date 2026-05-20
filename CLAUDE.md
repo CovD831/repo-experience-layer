@@ -2,6 +2,34 @@
 
 本项目使用 explore-cache 缓存代码探索结果，避免跨会话重复探索。
 
+## 新功能
+
+### 冲突检测
+```bash
+# 写入时自动检测候选冲突（返回 candidates[] 字段）
+explore-cache write --task "..." --files ... --tags ...
+
+# 扫描所有潜在冲突
+explore-cache conflicts scan --project . --apply
+
+# 查看/判断冲突
+explore-cache conflicts list --project .
+explore-cache conflicts judge --project . --relation-id rel-xxx --verdict conflicts --reason "..."
+explore-cache conflicts stats --project .
+```
+
+### Git Sync
+```bash
+# 导出新 chunk
+explore-cache sync export --project .
+
+# 从另一台机器的 sync 目录导入
+explore-cache sync import --project . --source-dir /path/to/sync
+
+# 查看同步状态
+explore-cache sync status --project .
+```
+
 ## 会话开始
 
 ```bash

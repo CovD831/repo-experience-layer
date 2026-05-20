@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "explore-cache": {
+      "command": "explore-cache-mcp",
+      "args": [
+        "--project",
+        "."
+      ],
+      "env": {}
+    }
+  }
+}

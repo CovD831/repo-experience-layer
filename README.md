@@ -6,6 +6,13 @@ It stores code-exploration results on disk, reuses them across sessions, and use
 
 Explore Cache is designed as a stable external memory layer for agents: keep the lower layer simple and non-intrusive, and make the upper layer as automatic and invisible as possible. It helps agents look up prior exploration, record useful discoveries, and reuse context without forcing a rigid thinking flow.
 
+## Features
+
+- **Core**: Persist exploration chunks, reuse across sessions, git-aware freshness
+- **Conflict Detection** (new): Automatically detect conflicting or duplicate exploration results
+- **FTS5 Search** (new): SQLite full-text search with BM25 ranking for better query matching
+- **Git Sync** (new): Export/import cache chunks between machines via compressed JSONL + manifest
+
 ## Install
 
 ```bash
@@ -26,6 +33,60 @@ explore-cache write --project /path/to/repo \
 explore-cache lookup --project /path/to/repo --query "login redirect bug"
 explore-cache stats --project /path/to/repo
 explore-cache report --project /path/to/repo
+```
+
+`lookup` now supports `--inject-policy` to control which matches are safe to
+inject into model context. Default is `fresh_warm_only`, which injects only
+`fresh`/`warm` chunks and surfaces stale matches as suppressed candidates.
+V2 also makes lookup progressively reveal chunk sections/leaves so the model
+can receive only the most relevant sub-parts instead of the full body.
+
+## Conflict detection
+
+When writing a chunk that overlaps with existing ones, `write` returns a `candidates[]` list with potential conflicts or duplicates.
+
+```bash
+# Scan for all potential conflicts
+explore-cache conflicts scan --project . --apply
+
+# List pending conflicts
+explore-cache conflicts list --project .
+
+# Judge a specific conflict
+explore-cache conflicts judge --project . \
+  --relation-id rel-abc123 \
+  --verdict conflicts \
+  --reason "Contradictory conclusions"
+
+# View conflict statistics
+explore-cache conflicts stats --project .
+```
+
+Supported verdicts: `related`, `compatible`, `conflicts`, `duplicate`, `supersedes`, `not_conflict`.
+
+## Git sync
+
+Export and import cache chunks between machines using append-only compressed JSONL files.
+
+```bash
+# Export new chunks
+explore-cache sync export --project .
+
+# Check sync status
+explore-cache sync status --project .
+
+# Import chunks from another machine's sync directory
+explore-cache sync import --project . --source-dir /path/to/remote/sync
+```
+
+Sync data is stored under `explore-cache/sync/`:
+```
+explore-cache/sync/
+├── manifest.json          # Chunk index (append-only)
+├── chunks/
+│   ├── a3f8c1d2.jsonl.gz # Compressed chunk (content-addressed ID)
+│   └── ...
+└── synced.json            # Imported chunk tracking
 ```
 
 ## Multi-agent setup
@@ -94,6 +155,9 @@ Codex CLI uses the same stdio MCP server as the other agents, so it gets the sam
 - Provides `session-start`, `session-end`, `session-summary`, and `observe_and_maybe_write` for lightweight automation
 - Provides `stats` for access counts, freshness, and cache health
 - Provides `report` for estimated and optional DeepSeek-validated token savings
+- **Conflict detection**: Returns `candidates[]` on write when overlapping chunks exist; scan/judge CLI for managing conflict relations
+- **FTS5 search**: SQLite full-text search with BM25 ranking for queries with 2+ words; automatic fallback to token scoring
+- **Git sync**: Export/import cache chunks as compressed JSONL with content-addressed IDs for cross-machine sharing
 
 ## Integration modes
 
@@ -133,7 +197,7 @@ After restarting, the following MCP capabilities become available:
 | Tool | Purpose |
 |------|---------|
 | `lookup` | Search cache for code exploration results |
-| `write` | Persist exploration findings |
+| `write` | Persist exploration findings (returns `candidates[]` on overlap) |
 | `session-start` / `session-end` | Track session context |
 | `session-summary` | Get session recap |
 | `status` | Cache health and chunk count |
@@ -141,6 +205,8 @@ After restarting, the following MCP capabilities become available:
 | `invalidate` | Mark chunks stale or delete |
 | `observe_and_maybe_write` | Auto-manage session lifecycle |
 | `explore-workflow` | High-level workflow for lookup + session tracking + optional auto-write |
+| `conflicts` | Scan, list, judge, and compare conflict relations |
+| `sync` | Export/import/cache sync status |
 
 In addition to tools, the server now exposes:
 
@@ -204,16 +270,23 @@ This is **not** a standalone server — it's a thin wrapper for embedding into o
 
 ```
 explore_cache/
-├── core.py           # Core ExploreCache: read, write, lookup, staleness
-├── cli.py            # CLI entry point (explore-cache command)
-├── mcp_entry.py      # MCP server entry point (explore-cache-mcp command)
-├── mcp_server.py     # Full JSON-RPC 2.0 stdio server
-├── mcp_adapter.py    # Thin dataclass wrapper for other frameworks
-├── storage.py        # File-based chunk storage
-├── git_utils.py      # Git-aware freshness checks
-├── security.py       # Sanitization helpers
-└── deepseek.py       # Optional DeepSeek validation
+├── core.py              # Core ExploreCache: read, write, lookup, staleness
+├── cli.py               # CLI entry point (explore-cache command)
+├── mcp_entry.py         # MCP server entry point (explore-cache-mcp command)
+├── mcp_server.py        # Full JSON-RPC 2.0 stdio server
+├── mcp_adapter.py       # Thin dataclass wrapper for other frameworks
+├── relations.py         # Conflict detection and relation management
+├── sync.py              # Git sync: export/import via compressed JSONL
+├── storage/
+│   ├── __init__.py      # Re-exports from legacy
+│   ├── legacy.py        # File-based chunk storage (JSON + markdown)
+│   └── sqlite_store.py  # SQLite + FTS5 full-text search layer
+├── git_utils.py         # Git-aware freshness checks
+├── security.py          # Sanitization helpers
+└── deepseek.py          # Optional DeepSeek validation
 ```
+
+**Storage layers**: The file-based storage (`storage/legacy.py`) remains the source of truth. SQLite (`storage/sqlite_store.py`) is an optional search acceleration layer that syncs from the file index. If SQLite is unavailable, `lookup()` automatically falls back to token-based scoring.
 
 **MCP server vs adapter relationship**: `mcp_server.py` is the primary integration — it speaks JSON-RPC 2.0 over stdio. `mcp_adapter.py` is a fallback thin wrapper for cases where you need to embed ExploreCache into a non-stdio MCP framework. You typically only need the server.
 

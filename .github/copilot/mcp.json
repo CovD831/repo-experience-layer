@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "explore-cache": {
+      "type": "stdio",
+      "command": "explore-cache-mcp",
+      "args": [
+        "--project",
+        "."
+      ]
+    }
+  }
+}

@@ -196,6 +196,8 @@ class ExploreCacheMCPServer:
         detail_level = self._optional_int(arguments, "detail_level", 1)
         expand_chunk_ids = self._optional_string_list(arguments, "expand_chunk_ids")
         feedback_level = self._optional_str(arguments, "feedback_level", "quiet")
+        inject_policy = self._optional_str(arguments, "inject_policy", "fresh_warm_only")
+        workspace_mode = self._optional_str(arguments, "workspace_mode", "default")
         session_id = self._optional_str(arguments, "session_id", None)
         output_format = self._optional_str(arguments, "format", "markdown")
         if output_format not in {"markdown", "json"}:
@@ -208,6 +210,8 @@ class ExploreCacheMCPServer:
             expand_chunk_ids=expand_chunk_ids,
             feedback_level=feedback_level,
             session_id=session_id,
+            inject_policy=inject_policy,
+            workspace_mode=workspace_mode,
         )
 
     def _tool_write(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -329,6 +333,8 @@ class ExploreCacheMCPServer:
                         "detail_level": {"type": "integer", "minimum": 1, "maximum": 3},
                         "expand_chunk_ids": {"type": "array", "items": {"type": "string"}},
                         "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
+                        "inject_policy": {"type": "string", "enum": ["fresh_only", "fresh_warm_only", "include_stale"]},
+                        "workspace_mode": {"type": "string", "enum": ["default", "sensitive"]},
                         "session_id": {"type": "string"},
                         "format": {"type": "string", "enum": ["markdown", "json"]},
                     },

@@ -36,6 +36,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--detail-level", type=int, default=1)
     p.add_argument("--expand-chunk", action="append", dest="expand_chunks")
     p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
+    p.add_argument("--inject-policy", choices=["fresh_only", "fresh_warm_only", "include_stale"], default="fresh_warm_only")
+    p.add_argument("--workspace-mode", choices=["default", "sensitive"], default="default")
 
     p = sub.add_parser("status")
     p.add_argument("--project", default=".")
@@ -119,6 +121,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scenario", choices=["full", "quiet", "recall"], default="full")
     p.add_argument("--format", choices=["json", "text"], default="json")
 
+    p = sub.add_parser("conflicts")
+    p.add_argument("--project", default=".")
+    p.add_argument("action", choices=["list", "scan", "stats", "judge", "compare"], nargs="?", default="list")
+    p.add_argument("--chunk", help="Filter by chunk ID")
+    p.add_argument("--status", help="Filter by relation status (pending, conflicts, etc.)")
+    p.add_argument("--apply", action="store_true", help="Auto-create relation entries")
+    p.add_argument("--max-insert", type=int, default=50)
+    p.add_argument("--relation-id", help="Relation ID to judge (for judge action)")
+    p.add_argument("--verdict", choices=["related", "compatible", "conflicts", "duplicate", "supersedes", "not_conflict"])
+    p.add_argument("--reason")
+    p.add_argument("--source-id")
+    p.add_argument("--target-id")
+    p.add_argument("--confidence", type=float)
+
+    p = sub.add_parser("sync")
+    p.add_argument("--project", default=".")
+    p.add_argument("action", choices=["export", "import", "status"], nargs="?", default="status")
+    p.add_argument("--source-dir", help="Source directory for import")
+
     p = sub.add_parser("mcp-tools")
     p.add_argument("--project", default=".")
     p.add_argument("--serve", action="store_true")
@@ -159,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
             expand_chunk_ids=args.expand_chunks or [],
             feedback_level=args.feedback_level,
             session_id=args.session_id,
+            inject_policy=args.inject_policy,
+            workspace_mode=args.workspace_mode,
         )
         sys.stdout.write(output)
         if args.session_id and args.feedback_level != "off":
@@ -171,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
                     "format": args.format,
                     "detail_level": args.detail_level,
                     "feedback_level": args.feedback_level,
+                    "inject_policy": args.inject_policy,
+                    "workspace_mode": args.workspace_mode,
                     "expand_chunks": args.expand_chunks or [],
                     "output_chars": len(output),
                 },
@@ -237,13 +262,59 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "verify":
         result = cache.verify_effect(args.scenario, output_format=args.format)
         print(result)
+    elif args.command == "conflicts":
+        if args.action == "list":
+            result = cache.list_relations(chunk_id=args.chunk, status=args.status)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "scan":
+            result = cache.detect_candidates(max_insert=args.max_insert, apply=args.apply)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "stats":
+            result = cache.conflict_stats()
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "judge":
+            if not args.relation_id or not args.verdict:
+                print("error: --relation-id and --verdict required for judge", file=sys.stderr)
+                return 1
+            result = cache.judge_relation(
+                args.relation_id,
+                args.verdict,
+                reason=args.reason,
+                confidence=args.confidence,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "compare":
+            if not args.source_id or not args.target_id or not args.verdict or args.confidence is None:
+                print("error: --source-id, --target-id, --verdict, --confidence required for compare", file=sys.stderr)
+                return 1
+            result = cache.compare_chunks(
+                args.source_id,
+                args.target_id,
+                args.verdict,
+                args.confidence,
+                args.reason or "",
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "sync":
+        if args.action == "export":
+            result = cache.sync_export()
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "import":
+            if not args.source_dir:
+                print("error: --source-dir required for import", file=sys.stderr)
+                return 1
+            result = cache.sync_import(args.source_dir)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        elif args.action == "status":
+            result = cache.sync_status()
+            print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
 def tools_manifest() -> dict:
     return {
         "tools": [
-            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]"}},
+            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive"}},
             {"name": "session-summary", "input": {"session_id": "string"}},
             {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "auto_end": "boolean"}},
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},
