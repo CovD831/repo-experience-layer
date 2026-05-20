@@ -28,35 +28,45 @@ explore-cache report --project /path/to/repo
 
 ## Multi-agent setup
 
-Generate configuration for your coding agent in one command:
+### Global setup (Recommended — works in all projects)
+
+Configure explore-cache once, use it everywhere:
 
 ```bash
-# For Claude Code
-explore-cache config --agent claude-code
+# For all supported agents at once
+explore-cache config --agent all --global
 
-# For Cursor
-explore-cache config --agent cursor
-
-# For Windsurf
-explore-cache config --agent windsurf
-
-# For GitHub Copilot
-explore-cache config --agent copilot
-
-# Generate for all supported agents at once
-explore-cache config --agent all
+# Or for a specific agent
+explore-cache config --agent claude-code --global
+explore-cache config --agent cursor --global
 ```
 
-This creates the correct MCP config file for each agent and updates approval settings where needed.
+This writes global MCP config using dynamic workspace variables
+(e.g. `${CLAUDE_PROJECT_DIR}`, `${workspaceFolder}`) so the server
+automatically targets whichever project you're working in.
+
+### Per-project setup (Alternative)
+
+If you prefer project-specific config:
+
+```bash
+explore-cache config --agent claude-code   # creates .mcp.json + .claude/settings.json
+explore-cache config --agent cursor         # creates .cursor/mcp.json
+# ... etc
+```
 
 ### Supported agents
 
-| Agent | Config file generated |
-|-------|----------------------|
-| Claude Code | `.mcp.json` + `.claude/settings.json` |
-| Cursor | `.cursor/mcp.json` |
-| Windsurf | `.codeium/mcp_config.json` |
-| GitHub Copilot | `.github/copilot/mcp.json` |
+| Agent | Global config file | Project config file |
+|-------|-------------------|---------------------|
+| Claude Code | `~/.claude/settings.json` | `.mcp.json` + `.claude/settings.json` |
+| Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` | `.codeium/mcp_config.json` |
+| GitHub Copilot / VS Code | VS Code settings.json | `.github/copilot/mcp.json` |
+| Cline | VS Code globalStorage | `.cline/mcp_config.json` |
+| Roo Code | VS Code globalStorage | `.roo/mcp_config.json` |
+| Continue | `~/.continue/config.json` | — |
+| Codex CLI | `~/.codex/mcp.json` | — |
 
 After running `config`, **restart your agent** and verify the connection (e.g. `claude mcp list` for Claude Code).
 
@@ -86,11 +96,14 @@ python3 -m pip install -e .
 **Step 2** — generate config for your agent:
 
 ```bash
-# Claude Code
+# Global setup (recommended — works in all projects)
+explore-cache config --agent claude-code --global
+
+# Per-project setup (alternative)
 explore-cache config --agent claude-code
 
 # Or for all agents:
-explore-cache config --agent all
+explore-cache config --agent all --global
 ```
 
 **Step 3** — restart your agent and verify:

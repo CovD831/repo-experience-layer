@@ -1,4 +1,4 @@
-"""Generate agent-specific MCP configuration files."""
+"""Generate agent-specific MCP configuration files (project-level and global)."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Agent configuration templates
+
+# ── Project-level configuration templates ──────────────────────────────
+
 AGENT_CONFIGS: dict[str, dict[str, Any]] = {
     "claude-code": {
         "files": {
@@ -95,12 +97,184 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
             "  2. Check Copilot MCP settings for 'explore-cache'",
         ],
     },
+    "cline": {
+        "files": {
+            ".cline/mcp_config.json": lambda: {
+                "mcpServers": {
+                    "explore-cache": {
+                        "command": "explore-cache-mcp",
+                        "args": ["--project", "."],
+                        "env": {},
+                    }
+                }
+            }
+        },
+        "instructions": [
+            "✅ Generated `.cline/mcp_config.json`",
+            "",
+            "Next steps:",
+            "  1. Restart Cline",
+            "  2. Verify 'explore-cache' is connected",
+        ],
+    },
+    "roo": {
+        "files": {
+            ".roo/mcp_config.json": lambda: {
+                "mcpServers": {
+                    "explore-cache": {
+                        "command": "explore-cache-mcp",
+                        "args": ["--project", "."],
+                        "env": {},
+                    }
+                }
+            }
+        },
+        "instructions": [
+            "✅ Generated `.roo/mcp_config.json`",
+            "",
+            "Next steps:",
+            "  1. Restart Roo Code",
+            "  2. Verify 'explore-cache' is connected",
+        ],
+    },
     "all": {
-        "files": {},  # Populated dynamically
-        "instructions": [],  # Populated dynamically
+        "files": {},
+        "instructions": [],
     },
 }
 
+# ── Global configuration definitions ───────────────────────────────────
+
+def _vscode_settings_path() -> Path:
+    """VS Code global settings.json (platform-specific)."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Code" / "User" / "settings.json"
+    elif sys.platform == "linux":
+        return Path.home() / ".config" / "Code" / "User" / "settings.json"
+    else:
+        return Path(os.environ.get("APPDATA", "")) / "Code" / "User" / "settings.json"
+
+
+def _cline_global_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json"
+    return Path.home() / ".config" / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json"
+
+
+def _roo_global_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "rooveterinaryinc.roo-cline" / "settings" / "mcp_settings.json"
+    return Path.home() / ".config" / "Code" / "User" / "globalStorage" / "rooveterinaryinc.roo-cline" / "settings" / "mcp_settings.json"
+
+
+def _mcp_server_entry(variable: str) -> dict:
+    """Standard mcpServers format entry."""
+    return {
+        "mcpServers": {
+            "explore-cache": {
+                "command": "explore-cache-mcp",
+                "args": ["--project", variable],
+                "env": {},
+                "disabled": False,
+                "autoApprove": [],
+            }
+        }
+    }
+
+
+def _vscode_mcp_entry(variable: str) -> dict:
+    """VS Code mcp.servers format (nested inside settings.json)."""
+    return {
+        "mcp": {
+            "servers": {
+                "explore-cache": {
+                    "type": "stdio",
+                    "command": "explore-cache-mcp",
+                    "args": ["--project", variable],
+                    "env": {},
+                }
+            }
+        }
+    }
+
+
+def _continue_mcp_entry(variable: str) -> dict:
+    """Continue.dev format with transport wrapper."""
+    return {
+        "mcpServers": {
+            "explore-cache": {
+                "transport": {
+                    "type": "stdio",
+                    "command": "explore-cache-mcp",
+                    "args": ["--project", variable],
+                },
+                "env": {},
+            }
+        }
+    }
+
+
+GLOBAL_AGENT_CONFIGS: dict[str, dict] = {
+    "claude-code": {
+        "path": lambda: Path.home() / ".claude" / "settings.json",
+        "format": "mcpServers",
+        "variable": "${CLAUDE_PROJECT_DIR}",
+        "restart_hint": "Restart Claude Code",
+        "verify_cmd": "claude mcp list",
+    },
+    "cursor": {
+        "path": lambda: Path.home() / ".cursor" / "mcp.json",
+        "format": "mcpServers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Cursor",
+        "verify_cmd": "Cursor Settings → MCP",
+    },
+    "windsurf": {
+        "path": lambda: Path.home() / ".codeium" / "windsurf" / "mcp_config.json",
+        "format": "mcpServers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Windsurf",
+        "verify_cmd": "MCP panel",
+    },
+    "copilot": {
+        "path": _vscode_settings_path,
+        "format": "mcp.servers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart VS Code",
+        "verify_cmd": "Copilot MCP settings",
+    },
+    "cline": {
+        "path": _cline_global_path,
+        "format": "mcpServers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Cline",
+        "verify_cmd": "Cline MCP settings",
+    },
+    "roo": {
+        "path": _roo_global_path,
+        "format": "mcpServers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Roo Code",
+        "verify_cmd": "Roo MCP settings",
+    },
+    "continue": {
+        "path": lambda: Path.home() / ".continue" / "config.json",
+        "format": "continue",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Continue",
+        "verify_cmd": "Continue MCP settings",
+    },
+    "codex": {
+        "path": lambda: Path.home() / ".codex" / "mcp.json",
+        "format": "mcpServers",
+        "variable": "${workspaceFolder}",
+        "restart_hint": "Restart Codex CLI",
+        "verify_cmd": "codex mcp list",
+    },
+}
+
+
+# ── Merge helper ───────────────────────────────────────────────────────
 
 def _merge_settings(existing: dict, updates: dict) -> dict:
     """Merge updates into existing settings, preserving user customizations."""
@@ -109,7 +283,6 @@ def _merge_settings(existing: dict, updates: dict) -> dict:
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _merge_settings(result[key], value)
         elif key == "enabledMcpjsonServers" and isinstance(result.get(key), list):
-            # Merge server approval lists
             merged = list(result[key])
             for server in value:
                 if server not in merged:
@@ -120,20 +293,171 @@ def _merge_settings(existing: dict, updates: dict) -> dict:
     return result
 
 
-def generate_config(agent: str, project_dir: str = ".") -> list[str]:
-    """Generate configuration files for the specified agent."""
+# ── Global config generation ───────────────────────────────────────────
+
+def _write_mcp_servers_file(config_path: Path, server_entry: dict) -> tuple[bool, str]:
+    """Write or merge mcpServers into a standalone JSON file.
+
+    Returns (success, message).
+    """
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            with open(config_path, encoding="utf-8") as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    merged_mcp = dict(existing.get("mcpServers", {}))
+    for name, cfg in server_entry["mcpServers"].items():
+        merged_mcp[name] = cfg
+
+    merged = dict(existing)
+    merged["mcpServers"] = merged_mcp
+
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    return True, ""
+
+
+def _write_vscode_settings(config_path: Path, server_entry: dict) -> tuple[bool, str]:
+    """Write or merge into VS Code settings.json (mcp.servers nested format)."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            with open(config_path, encoding="utf-8") as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    existing_mcp = existing.get("mcp", {}).get("servers", {})
+    for name, cfg in server_entry["mcp"]["servers"].items():
+        existing_mcp[name] = cfg
+
+    if "mcp" not in existing:
+        existing["mcp"] = {}
+    existing["mcp"]["servers"] = existing_mcp
+
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(existing, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    return True, ""
+
+
+def _write_continue_config(config_path: Path, server_entry: dict) -> tuple[bool, str]:
+    """Write or merge into Continue.dev config.json (transport wrapper format)."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            with open(config_path, encoding="utf-8") as f:
+                existing = json.load(f)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    existing_mcp = existing.get("mcpServers", {})
+    for name, cfg in server_entry["mcpServers"].items():
+        existing_mcp[name] = cfg
+
+    existing["mcpServers"] = existing_mcp
+
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(existing, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+    return True, ""
+
+
+def generate_global_config(agent: str) -> list[str]:
+    """Generate global MCP configuration for the specified agent(s).
+
+    Writes to the agent's global config file, merging with existing settings.
+    """
+    output_lines: list[str] = []
+
+    agents_to_process: list[str]
+    if agent == "all":
+        agents_to_process = list(GLOBAL_AGENT_CONFIGS.keys())
+    elif agent in GLOBAL_AGENT_CONFIGS:
+        agents_to_process = [agent]
+    else:
+        supported = ", ".join(GLOBAL_AGENT_CONFIGS.keys())
+        return [f"❌ Unknown agent: {agent}", f"Supported agents: {supported}"]
+
+    for agent_name in agents_to_process:
+        cfg = GLOBAL_AGENT_CONFIGS[agent_name]
+        config_path = cfg["path"]()
+        variable = cfg["variable"]
+
+        # Generate server entry based on format
+        if cfg["format"] == "mcp.servers":
+            server_entry = _vscode_mcp_entry(variable)
+        elif cfg["format"] == "continue":
+            server_entry = _continue_mcp_entry(variable)
+        else:
+            server_entry = _mcp_server_entry(variable)
+
+        # Write config based on format
+        if cfg["format"] == "mcp.servers":
+            success, msg = _write_vscode_settings(config_path, server_entry)
+        elif cfg["format"] == "continue":
+            success, msg = _write_continue_config(config_path, server_entry)
+        elif cfg["format"] == "mcpServers":
+            success, msg = _write_mcp_servers_file(config_path, server_entry)
+        else:
+            output_lines.append(f"❌ {agent_name}: unknown format '{cfg['format']}'")
+            continue
+
+        if success:
+            rel_display = str(config_path).replace(str(Path.home()), "~")
+            output_lines.append(f"✅ {agent_name}: {rel_display}")
+        else:
+            output_lines.append(f"❌ {agent_name}: {msg}")
+
+    # Add summary instructions
+    output_lines.append("")
+    output_lines.append("Next steps:")
+    output_lines.append(f"  1. Restart your agent(s)")
+    output_lines.append(f"  2. Verify MCP connection")
+    output_lines.append(f"  3. The server works in every project via dynamic workspace variables")
+
+    return output_lines
+
+
+# ── Project-level config generation ────────────────────────────────────
+
+def generate_config(agent: str, project_dir: str = ".", global_mode: bool = False) -> list[str]:
+    """Generate configuration files for the specified agent.
+
+    If global_mode is True, also generates global config after project-level.
+    """
     output_lines: list[str] = []
     project_path = Path(project_dir).resolve()
 
     if agent == "all":
-        # Generate for all supported agents
         for agent_name in AGENT_CONFIGS:
             if agent_name == "all":
                 continue
             output_lines.append(f"\n{'='*60}")
             output_lines.append(f"  {agent_name.upper()}")
             output_lines.append(f"{'='*60}")
-            output_lines.extend(generate_config(agent_name, project_dir))
+            output_lines.extend(generate_config(agent_name, project_dir, global_mode=False))
+
+        if global_mode:
+            output_lines.append("")
+            output_lines.append("=" * 60)
+            output_lines.append("  GLOBAL CONFIG")
+            output_lines.append("=" * 60)
+            output_lines.extend(generate_global_config("all"))
+
         return output_lines
 
     if agent not in AGENT_CONFIGS:
@@ -146,27 +470,27 @@ def generate_config(agent: str, project_dir: str = ".") -> list[str]:
         abs_path = project_path / rel_path
         config_data = config_fn()
 
-        # Create parent directories
         abs_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Merge with existing config if file exists
         if abs_path.exists():
             try:
                 with open(abs_path, encoding="utf-8") as f:
                     existing = json.load(f)
                 config_data = _merge_settings(existing, config_data)
             except (json.JSONDecodeError, OSError):
-                pass  # Use new config if existing is invalid
+                pass
 
-        # Write config
         with open(abs_path, "w", encoding="utf-8") as f:
             json.dump(config_data, f, indent=2, ensure_ascii=False)
             f.write("\n")
 
         output_lines.append(f"✅ {rel_path}")
 
-    # Add instructions
     output_lines.append("")
     output_lines.extend(config["instructions"])
+
+    if global_mode and agent in GLOBAL_AGENT_CONFIGS:
+        output_lines.append("")
+        output_lines.extend(generate_global_config(agent))
 
     return output_lines

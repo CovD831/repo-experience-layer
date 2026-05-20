@@ -107,8 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-cache", action="store_true")
 
     p = sub.add_parser("config")
-    p.add_argument("--agent", required=True, choices=["claude-code", "cursor", "windsurf", "copilot", "all"])
+    p.add_argument("--agent", required=True,
+                   choices=["claude-code", "cursor", "windsurf", "copilot",
+                            "cline", "roo", "continue", "codex", "all"])
     p.add_argument("--project", default=".")
+    p.add_argument("--global", action="store_true", dest="global_",
+                   help="Write global MCP config for all supported agents")
 
     p = sub.add_parser("verify")
     p.add_argument("--project", default=".")
@@ -132,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cache = ExploreCache(args.project)
     if args.command == "config":
-        output = generate_config(args.agent, args.project)
+        output = generate_config(args.agent, args.project, global_mode=getattr(args, "global_", False))
         print("\n".join(output))
         return 0
     if args.command == "init":
