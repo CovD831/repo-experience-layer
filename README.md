@@ -4,6 +4,8 @@ Local persistent exploration cache for coding agents.
 
 It stores code-exploration results on disk, reuses them across sessions, and uses git-aware freshness checks to avoid rereading the same parts of a repo.
 
+Explore Cache is designed as a stable external memory layer for agents: keep the lower layer simple and non-intrusive, and make the upper layer as automatic and invisible as possible. It helps agents look up prior exploration, record useful discoveries, and reuse context without forcing a rigid thinking flow.
+
 ## Install
 
 ```bash
@@ -70,12 +72,26 @@ explore-cache config --agent cursor         # creates .cursor/mcp.json
 
 After running `config`, **restart your agent** and verify the connection (e.g. `claude mcp list` for Claude Code).
 
+### Codex CLI
+
+```bash
+# Global setup
+explore-cache config --agent codex --global
+
+# Verify
+codex mcp list
+```
+
+Codex CLI uses the same stdio MCP server as the other agents, so it gets the same `lookup`, `write`, `resources`, and `prompts` capabilities.
+
 ## What it does
 
 - Persists exploration chunks under `explore-cache/`
+- Reuses prior exploration as cross-session memory, not a model replacement
 - Scores matches by query, tags, paths, access history, and freshness
 - Marks chunks stale when watched files or directories change
 - Exposes `init`, `write`, `lookup`, `status`, and `invalidate`
+- Provides `session-start`, `session-end`, `session-summary`, and `observe_and_maybe_write` for lightweight automation
 - Provides `stats` for access counts, freshness, and cache health
 - Provides `report` for estimated and optional DeepSeek-validated token savings
 
@@ -112,7 +128,7 @@ explore-cache config --agent all --global
 claude mcp list
 ```
 
-After restarting, the following tools become available:
+After restarting, the following MCP capabilities become available:
 
 | Tool | Purpose |
 |------|---------|
@@ -124,6 +140,15 @@ After restarting, the following tools become available:
 | `stats` | Access patterns and freshness |
 | `invalidate` | Mark chunks stale or delete |
 | `observe_and_maybe_write` | Auto-manage session lifecycle |
+| `explore-workflow` | High-level workflow for lookup + session tracking + optional auto-write |
+
+In addition to tools, the server now exposes:
+
+| Capability | Purpose |
+|-----------|---------|
+| `resources/list` / `resources/read` | Browse chunk, session, and cache status resources |
+| `prompts/list` / `prompts/get` | Reuse built-in workflow prompts for startup lookup, wrap-up, and invalidation |
+| `notifications/message` / `notifications/progress` | Surface logs and progress updates during longer MCP operations |
 
 ### Mode 2: SessionStart hook (lightweight, query on startup)
 

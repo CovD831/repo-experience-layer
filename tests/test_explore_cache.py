@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from explore_cache.core import ExploreCache
+from explore_cache.config import generate_config, generate_global_config
 from explore_cache.git_utils import uncommitted_changes
 from explore_cache.deepseek import DeepSeekClient
 
@@ -158,6 +159,381 @@ class ExploreCacheTests(unittest.TestCase):
             lookup = json.loads(cache.lookup("module hello", output_format="json"))
             self.assertIn("trace", lookup)
             self.assertGreaterEqual(lookup["trace"]["final"]["selected_chunks"], 1)
+
+    def test_progressive_lookup_detail_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "feature.py").write_text("def feature():\n    return 'hello world'\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature is in src/feature.py")
+            low = json.loads(cache.lookup("feature", output_format="json", detail_level=1))
+            mid = json.loads(cache.lookup("feature", output_format="json", detail_level=2))
+            high = json.loads(cache.lookup("feature", output_format="json", detail_level=3))
+            self.assertNotIn("excerpt", low["results"][0])
+            self.assertIn("excerpt", mid["results"][0])
+            self.assertNotIn("body", mid["results"][0])
+            self.assertIn("body", high["results"][0])
+
+    def test_session_summary_and_observe_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "flow.py").write_text("def flow():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("flow", source="mcp")
+            result = cache.observe_and_maybe_write(
+                session_id=session.session_id,
+                events=[{"type": "read_file", "payload": {"path": "src/flow.py"}}],
+                lookup_query="flow",
+                auto_end=True,
+                summary="Flow lives in src/flow.py",
+            )
+            self.assertIn("summary_payload", result)
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertEqual(summary["session_id"], session.session_id)
+            self.assertGreaterEqual(summary["events"], 1)
+
+    def test_session_event_collects_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "event.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("event tracking", source="mcp")
+            cache.record_session_event(session.session_id, "read_file", {"path": "src/event.py"})
+            cache.record_session_event(session.session_id, "note", {"message": "inspect `src/event.py` next"})
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertIn("src/event.py", summary["files"])
+            self.assertGreaterEqual(summary["files_observed"], 1)
+
+    def test_lookup_trace_and_session_summary_suggestions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "suggest.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("suggest", ["src/suggest.py"], tags=["suggest"], summary="Suggestive cache entry")
+            lookup = json.loads(cache.lookup("suggest", output_format="json"))
+            self.assertIn("suggested_next_action", lookup["trace"])
+            self.assertIn("suggested_next_action", lookup["user_trace"])
+
+            session = cache.start_session("suggest session", source="auto")
+            cache.record_session_event(session.session_id, "read_file", {"message": "look at `src/suggest.py`"})
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertEqual(summary["suggested_next_action"], "lookup_before_write")
+
+    def test_observe_cli_and_session_summary_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "cli.py").write_text("print('ok')\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            session = json.loads(subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "session-start", "--project", str(root), "--task", "cli observe"],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            obs = json.loads(subprocess.run(
+                [
+                    "python3", "-m", "explore_cache.cli", "observe",
+                    "--project", str(root),
+                    "--session-id", session["session_id"],
+                    "--lookup-query", "cli",
+                    "--events", json.dumps([{"type": "read_file", "payload": {"path": "src/cli.py"}}]),
+                    "--files", "src/cli.py",
+                    "--auto-end",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertIn("summary_payload", obs)
+            summary = json.loads(subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "session-summary", "--project", str(root), "--session-id", session["session_id"], "--format", "json"],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertEqual(summary["session_id"], session["session_id"])
+
+    def test_mcp_server_tools_list_and_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "a.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            server = ExploreCacheMCPServer(str(root))
+            init = server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+            self.assertEqual(init["result"]["protocolVersion"], "2024-11-05")
+            listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+            tool_names = [tool["name"] for tool in listed["result"]["tools"]]
+            self.assertIn("lookup", tool_names)
+            self.assertIn("explore-workflow", tool_names)
+            called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 2,
+                    "params": {"name": "session-start", "arguments": {"task": "inspect", "source": "mcp"}, "_meta": {"progressToken": "p1"}},
+                }
+            )
+            self.assertIn("content", called["result"])
+            lookup = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 3,
+                    "params": {"name": "lookup", "arguments": {"query": "inspect", "feedback_level": "quiet"}, "_meta": {"progressToken": "p2"}},
+                }
+            )
+            self.assertIn("content", lookup["result"])
+            summary = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 4,
+                    "params": {"name": "session-summary", "arguments": {"session_id": json.loads(called["result"]["content"][0]["text"])["session_id"]}},
+                }
+            )
+            self.assertIn("content", summary["result"])
+
+    def test_mcp_server_resources_and_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "cache.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            write_result = cache.write("cache", ["src/cache.py"], tags=["cache"], summary="Cache logic is here")
+            session = cache.start_session("inspect cache", source="mcp")
+            cache.record_session_event(session.session_id, "read_file", {"path": "src/cache.py"})
+
+            server = ExploreCacheMCPServer(str(root))
+            server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+
+            resources = server._handle({"jsonrpc": "2.0", "method": "resources/list", "id": 1})
+            resource_uris = [item["uri"] for item in resources["result"]["resources"]]
+            self.assertIn("explore-cache://status", resource_uris)
+            self.assertIn(f"explore-cache://chunk/{write_result['id']}", resource_uris)
+            self.assertIn(f"explore-cache://session/{session.session_id}", resource_uris)
+
+            chunk_read = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "resources/read",
+                    "id": 2,
+                    "params": {"uri": f"explore-cache://chunk/{write_result['id']}"},
+                }
+            )
+            chunk_payload = json.loads(chunk_read["result"]["contents"][0]["text"])
+            self.assertEqual(chunk_payload["id"], write_result["id"])
+            self.assertIn("body", chunk_payload)
+
+            prompts = server._handle({"jsonrpc": "2.0", "method": "prompts/list", "id": 3})
+            prompt_names = [item["name"] for item in prompts["result"]["prompts"]]
+            self.assertIn("startup-lookup", prompt_names)
+
+            prompt = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "prompts/get",
+                    "id": 4,
+                    "params": {"name": "startup-lookup", "arguments": {"task": "fix cache", "query": "cache"}},
+                }
+            )
+            self.assertIn("messages", prompt["result"])
+            self.assertIn("fix cache", prompt["result"]["messages"][0]["content"]["text"])
+
+    def test_mcp_server_high_level_workflow_and_notifications(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "workflow.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            server = ExploreCacheMCPServer(str(root))
+            server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+            result = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 5,
+                    "params": {
+                        "name": "explore-workflow",
+                        "arguments": {
+                            "task": "workflow inspect",
+                            "query": "workflow",
+                            "events": [{"type": "read_file", "payload": {"path": "src/workflow.py"}}],
+                            "files": ["src/workflow.py"],
+                            "summary": "Workflow lives in workflow.py",
+                            "auto_end": True,
+                        },
+                        "_meta": {"progressToken": "wf-1"},
+                    },
+                }
+            )
+            payload = json.loads(result["result"]["content"][0]["text"])
+            self.assertIn("summary_payload", payload)
+            methods = [item["method"] for item in server._pending_notifications]
+            self.assertIn("notifications/message", methods)
+            self.assertIn("notifications/progress", methods)
+
+    def test_mcp_server_cancellation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            server = ExploreCacheMCPServer(str(root))
+            server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+            server._handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}})
+            cancelled = server._handle_line(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "tools/call",
+                        "id": 9,
+                        "params": {"name": "lookup", "arguments": {"query": "x"}, "_meta": {"progressToken": "cancel-1"}},
+                    }
+                )
+            )
+            self.assertEqual(cancelled["error"]["code"], -32800)
+
+    def test_codex_config_generation(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+
+            with patch("pathlib.Path.home", return_value=home):
+                lines = generate_config("codex", str(project), global_mode=True)
+                self.assertTrue(any("codex" in line and "mcp.json" in line for line in lines))
+                self.assertTrue((home / ".codex" / "mcp.json").exists())
+                data = json.loads((home / ".codex" / "mcp.json").read_text(encoding="utf-8"))
+                self.assertIn("mcpServers", data)
+                self.assertIn("explore-cache", data["mcpServers"])
+
+                global_lines = generate_global_config("codex")
+                self.assertTrue(any("Verify MCP connection" in line for line in global_lines))
+                self.assertTrue(any(str(home / ".codex" / "mcp.json") in line or "~/.codex/mcp.json" in line for line in global_lines))
+
+    def test_mcp_server_rejects_invalid_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            server = ExploreCacheMCPServer(str(root))
+            parse_error = server._handle_line("{")
+            self.assertEqual(parse_error["error"]["code"], -32700)
+            invalid = server._handle_line(json.dumps({"jsonrpc": "2.0", "method": "tools/list", "id": 1}))
+            self.assertEqual(invalid["error"]["code"], -32600)
+
+            server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+            bad_call = server._handle_line(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "tools/call",
+                        "id": 2,
+                        "params": {"name": "write", "arguments": {"task": "x", "files": "not-a-list"}},
+                    }
+                )
+            )
+            self.assertEqual(bad_call["error"]["code"], -32602)
+            bad_resource = server._handle_line(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "resources/read",
+                        "id": 3,
+                        "params": {"uri": "bad://status"},
+                    }
+                )
+            )
+            self.assertEqual(bad_resource["error"]["code"], -32602)
+
+    def test_verify_effect_returns_baseline_and_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "verify.py").write_text("value = 1\n", encoding="utf-8")
+            (root / "README.md").write_text("verify repo\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            payload = json.loads(cache.verify_effect("full", output_format="json"))
+            self.assertIn("baseline", payload)
+            self.assertIn("after", payload)
+            self.assertIn("delta", payload)
+            self.assertIn("scenario_result", payload)
 
     def test_subagent_session_parent_link(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +91,14 @@ class ExploreCache:
                 "payload": payload,
             }
         )
+        observed_files = self._collect_files_from_events([{"type": event_type, "payload": payload}])
+        if observed_files:
+            session.files = sorted(
+                set(
+                    session.files
+                    + filter_sensitive_paths([_normalize_relpath(f) for f in observed_files])
+                )
+            )
         session.updated_at = _now()
         self._save_session(session)
 
@@ -123,10 +133,10 @@ class ExploreCache:
     ) -> dict[str, Any]:
         self.init()
         if no_cache:
-            return {"skipped": True, "reason": "no_cache"}
+            return {"decision": "skipped", "reason": "no_cache", "confidence": 1.0, "evidence": {"no_cache": True}}
         sanitized_files = filter_sensitive_paths([_normalize_relpath(f) for f in files])
         if not sanitized_files:
-            return {"skipped": True, "reason": "all_files_filtered"}
+            return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": {"files": files}}
 
         index = self._load_index()
         summary = sanitize_summary(summary or self._generate_summary(sanitized_files, tags))
@@ -165,7 +175,16 @@ class ExploreCache:
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
-        return {"id": chunk_id, "path": str(chunk_path), "tags": tags, "files": sanitized_files}
+        return {
+            "decision": "written" if not existing else "updated",
+            "reason": "ok",
+            "confidence": 0.93,
+            "evidence": {"files": sanitized_files, "tags": tags, "base_commit": base_commit},
+            "id": chunk_id,
+            "path": str(chunk_path),
+            "tags": tags,
+            "files": sanitized_files,
+        }
 
     def auto_write(
         self,
@@ -184,17 +203,46 @@ class ExploreCache:
         self._save_session(session)
         return self._auto_write_from_session(session, no_cache=no_cache)
 
-    def lookup(self, query: str, max_chunks: int = 3, output_format: str = "markdown") -> str:
+    def lookup(
+        self,
+        query: str,
+        max_chunks: int = 3,
+        output_format: str = "markdown",
+        detail_level: int = 1,
+        expand_chunk_ids: list[str] | None = None,
+        feedback_level: str = "quiet",
+        session_id: str | None = None,
+    ) -> str:
         index = self._load_index()
         candidates = self._rank_chunks(index, query)
-        selected, trace = self._select_with_budget(candidates, max_chunks=max_chunks)
+        selected, trace, extras = self._select_with_budget(
+            candidates,
+            max_chunks=max_chunks,
+            detail_level=detail_level,
+            expand_chunk_ids=expand_chunk_ids or [],
+        )
+        suggested_next_action = self._suggest_lookup_next_action(selected, extras, detail_level)
+        trace["suggested_next_action"] = suggested_next_action
         for _, chunk, _ in selected:
             self._touch_chunk(index, chunk.id)
         self._save_index(index)
+        lookup_hit = {
+            "matched_chunks": len(selected),
+            "top_chunk_id": selected[0][1].id if selected else None,
+            "top_status": selected[0][2] if selected else None,
+        }
+        user_trace = self._build_user_lookup_trace(query, selected, extras, detail_level)
+        debug_trace = trace
         if output_format == "json":
             payload = {
                 "query": query,
-                "trace": trace,
+                "trace": debug_trace,
+                "user_trace": user_trace,
+                "debug_trace": debug_trace,
+                "detail_level": detail_level,
+                "feedback_level": feedback_level,
+                "suggested_next_action": suggested_next_action,
+                "lookup_hit": lookup_hit,
                 "results": [
                     {
                         "id": chunk.id,
@@ -205,22 +253,86 @@ class ExploreCache:
                         "status": status,
                         "score": score,
                         "summary": self._chunk_summary(chunk),
+                        "reason": self._chunk_reason(chunk, query, status),
+                        "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
+                        **(
+                            {"body": self._read_chunk_body(chunk)}
+                            if detail_level >= 3 or chunk.id in (expand_chunk_ids or [])
+                            else {}
+                        ),
+                        **(
+                            {"excerpt": self._chunk_excerpt(chunk)}
+                            if detail_level >= 2 and detail_level < 3 and chunk.id not in (expand_chunk_ids or [])
+                            else {}
+                        ),
                     }
                     for score, chunk, status in selected
                 ],
+                "more_candidates": extras,
             }
+            if session_id:
+                self.record_session_event(
+                    session_id,
+                    "lookup",
+                    {
+                        "query": query,
+                        "max_chunks": max_chunks,
+                        "detail_level": detail_level,
+                        "feedback_level": feedback_level,
+                        "result_count": len(selected),
+                        "more_candidates": len(extras),
+                        "output_format": output_format,
+                    },
+                )
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         blocks = []
-        if trace:
+        if feedback_level != "off":
+            summary_lines = [
+                "## Summary",
+                f"- matched_chunks: {lookup_hit['matched_chunks']}",
+                f"- suggested_next_action: {suggested_next_action}",
+            ]
+            if user_trace.get("reason"):
+                summary_lines.append(f"- reason: {user_trace['reason']}")
+            blocks.append("\n".join(summary_lines) + "\n")
+        if feedback_level == "verbose" and trace:
             blocks.append(f"## Trace\n{json.dumps(trace, ensure_ascii=False, indent=2)}\n")
         for score, chunk, status in selected:
-            body = self._read_chunk_body(chunk)
+            reason = self._chunk_reason(chunk, query, status)
+            body = self._read_chunk_body(chunk) if detail_level >= 3 or chunk.id in (expand_chunk_ids or []) else ""
+            excerpt = self._chunk_excerpt(chunk) if detail_level >= 2 and not body else ""
+            excerpt_part = f"{excerpt.strip()}\n\n" if excerpt else ""
             blocks.append(
                 f"## {chunk.id} [{status}] score={score:.2f}\n"
                 f"- files: {', '.join(chunk.files)}\n"
                 f"- tags: {', '.join(chunk.tags)}\n"
                 f"- accessed: {chunk.access_count}\n\n"
+                f"- why: {reason}\n"
+                f"{excerpt_part}"
                 f"{body.strip()}\n"
+            )
+        if extras:
+            blocks.append(
+                "## More candidates\n"
+                + "\n".join(
+                    f"- {item['id']} [{item['status']}] score={item['score']:.2f} reason={item['reason']}"
+                    for item in extras
+                )
+                + "\n"
+            )
+        if session_id:
+            self.record_session_event(
+                session_id,
+                "lookup",
+                {
+                    "query": query,
+                    "max_chunks": max_chunks,
+                    "detail_level": detail_level,
+                    "feedback_level": feedback_level,
+                    "result_count": len(selected),
+                    "more_candidates": len(extras),
+                    "output_format": output_format,
+                },
             )
         return "\n".join(blocks).strip() + "\n"
 
@@ -255,6 +367,9 @@ class ExploreCache:
         freshness: dict[str, int] = {}
         total_accesses = 0
         invalidated = 0
+        hit_count = 0
+        skip_reasons: dict[str, int] = {}
+        write_success = 0
         hot_chunks = []
         for chunk in chunks:
             status = self._freshness_status(chunk)
@@ -262,6 +377,8 @@ class ExploreCache:
             total_accesses += chunk.access_count
             if chunk.invalidated:
                 invalidated += 1
+            if chunk.access_count > 0:
+                hit_count += 1
             hot_chunks.append(
                 {
                     "id": chunk.id,
@@ -271,11 +388,27 @@ class ExploreCache:
                     "status": status,
                 }
             )
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                session = SessionRecord.from_dict(load_json(session_path))
+            except Exception:
+                continue
+            if session.write_result and isinstance(session.write_result, dict):
+                decision = session.write_result.get("decision")
+                if decision in {"written", "updated"}:
+                    write_success += 1
+                elif decision == "skipped":
+                    reason = session.write_result.get("reason", "unknown")
+                    skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
         hot_chunks.sort(key=lambda item: item["access_count"], reverse=True)
         payload = {
             "project": str(self.project_root),
             "chunks": len(chunks),
             "total_accesses": total_accesses,
+            "hit_rate": 0.0 if not chunks else hit_count / len(chunks),
+            "auto_write_success_rate": 0.0 if not chunks else write_success / max(1, len(list(self.sessions_dir.glob('*.json')))),
+            "skip_reason_counts": skip_reasons,
+            "estimated_saved_tokens_total": self._estimated_saved_tokens_total(),
             "freshness": freshness,
             "invalidated": invalidated,
             "hot_chunks": hot_chunks[:5],
@@ -286,6 +419,9 @@ class ExploreCache:
             f"project: {payload['project']}",
             f"chunks: {payload['chunks']}",
             f"total_accesses: {payload['total_accesses']}",
+            f"hit_rate: {payload['hit_rate']:.3f}",
+            f"auto_write_success_rate: {payload['auto_write_success_rate']:.3f}",
+            f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
             f"invalidated: {payload['invalidated']}",
             f"freshness: {json.dumps(freshness, ensure_ascii=False, sort_keys=True)}",
             "hot_chunks:",
@@ -345,6 +481,10 @@ class ExploreCache:
             "project": str(self.project_root),
             "chunks": len(chunks),
             "status_counts": status_counts,
+            "hit_rate": 0.0 if not chunks else sum(1 for c in chunks if c.access_count > 0) / len(chunks),
+            "auto_write_success_rate": self._auto_write_success_rate(),
+            "skip_reason_counts": self._skip_reason_counts(),
+            "estimated_saved_tokens_total": self._estimated_saved_tokens_total(),
             "hot_chunks": hot_chunks[:5],
             "duplicate_groups": duplicate_groups,
             "missing_chunks": missing_chunks,
@@ -361,6 +501,10 @@ class ExploreCache:
             f"project: {payload['project']}",
             f"chunks: {payload['chunks']}",
             f"status_counts: {json.dumps(status_counts, ensure_ascii=False, sort_keys=True)}",
+            f"hit_rate: {payload['hit_rate']:.3f}",
+            f"auto_write_success_rate: {payload['auto_write_success_rate']:.3f}",
+            f"skip_reason_counts: {json.dumps(payload['skip_reason_counts'], ensure_ascii=False, sort_keys=True)}",
+            f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
         ]
         if sample_report:
             lines.extend(
@@ -447,6 +591,127 @@ class ExploreCache:
         self._rebuild_indexes(index)
         self._save_index(index)
         return {"chunks": len(index.chunks)}
+
+    def session_summary(self, session_id: str, output_format: str = "json") -> str:
+        session = self._load_session(session_id)
+        payload = self._build_session_summary(session)
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        lines = [
+            f"session_id: {payload['session_id']}",
+            f"status: {payload['status']}",
+            f"files_observed: {payload['files_observed']}",
+            f"events: {payload['events']}",
+            f"chunks_written: {payload['chunks_written']}",
+            f"estimated_saved_tokens: {payload['estimated_saved_tokens']}",
+        ]
+        if payload.get("reason"):
+            lines.append(f"reason: {payload['reason']}")
+        return "\n".join(lines) + "\n"
+
+    def observe_and_maybe_write(
+        self,
+        task: str | None = None,
+        *,
+        session_id: str | None = None,
+        events: list[dict[str, Any]] | None = None,
+        files: list[str] | None = None,
+        tags: list[str] | None = None,
+        summary: str | None = None,
+        lookup_query: str | None = None,
+        feedback_level: str = "quiet",
+        agent_role: str = "main",
+        parent_session_id: str | None = None,
+        source: str = "auto",
+        no_cache: bool = False,
+        auto_end: bool = False,
+    ) -> dict[str, Any]:
+        session = self._load_session(session_id) if session_id else self.start_session(task or lookup_query or "observe", agent_role=agent_role, parent_session_id=parent_session_id, source=source)
+        recorded_events = events or []
+        for event in recorded_events:
+            event_type = event.get("type") or "event"
+            payload = event.get("payload") or {}
+            self.record_session_event(session.session_id, event_type, payload)
+            if event_type in {"task_start", "task_end"}:
+                session.status = "active" if event_type == "task_start" else "ended"
+            if event_type == "task_end":
+                auto_end = True
+        observed_files = self._collect_files_from_events(recorded_events)
+        if files:
+            observed_files.extend(files)
+        observed_files = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in observed_files])))
+        if observed_files:
+            session.files = sorted(set(session.files + observed_files))
+        if tags:
+            session.tags = sorted(set(session.tags + [tag for tag in tags if not is_sensitive_path(tag)]))
+        if summary:
+            session.summary = summary
+        session.updated_at = _now()
+        self._save_session(session)
+        lookup_payload = None
+        if lookup_query or task:
+            lookup_text = self.lookup(
+                lookup_query or task or "",
+                max_chunks=3,
+                output_format="json",
+                detail_level=1,
+                feedback_level=feedback_level,
+                session_id=session.session_id,
+            )
+            lookup_payload = json.loads(lookup_text)
+        write_result = None
+        if auto_end:
+            write_result = self.end_session(
+                session.session_id,
+                files=session.files,
+                tags=session.tags,
+                summary=session.summary,
+                no_cache=no_cache,
+            )
+        summary_payload = self._build_session_summary(self._load_session(session.session_id))
+        payload = {
+            "session_id": session.session_id,
+            "lookup_hit": lookup_payload.get("lookup_hit") if lookup_payload else None,
+            "write_decision": write_result or session.write_result or None,
+            "summary_payload": summary_payload,
+            "feedback_level": feedback_level,
+        }
+        return payload
+
+    def verify_effect(self, scenario: str = "full", output_format: str = "json") -> str:
+        before_stats = json.loads(self.stats("json"))
+        before_report = json.loads(self.report("json"))
+        scenario_result = self._run_verification_scenario(scenario)
+        after_stats = json.loads(self.stats("json"))
+        after_report = json.loads(self.report("json"))
+        payload = {
+            "scenario": scenario,
+            "baseline": {
+                "stats": before_stats,
+                "report": before_report,
+            },
+            "scenario_result": scenario_result,
+            "after": {
+                "stats": after_stats,
+                "report": after_report,
+            },
+            "delta": {
+                "chunks": after_stats["chunks"] - before_stats["chunks"],
+                "hit_rate": after_stats["hit_rate"] - before_stats["hit_rate"],
+                "auto_write_success_rate": after_stats["auto_write_success_rate"] - before_stats["auto_write_success_rate"],
+                "estimated_saved_tokens_total": after_stats["estimated_saved_tokens_total"] - before_stats["estimated_saved_tokens_total"],
+            },
+        }
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        lines = [
+            f"scenario: {scenario}",
+            f"chunks_delta: {payload['delta']['chunks']}",
+            f"hit_rate_delta: {payload['delta']['hit_rate']:.3f}",
+            f"auto_write_success_rate_delta: {payload['delta']['auto_write_success_rate']:.3f}",
+            f"estimated_saved_tokens_total_delta: {payload['delta']['estimated_saved_tokens_total']}",
+        ]
+        return "\n".join(lines) + "\n"
 
     def _load_index(self, create_if_missing: bool = True) -> IndexData:
         if not self.index_path.exists():
@@ -593,18 +858,46 @@ class ExploreCache:
         max_chunks: int,
         max_chars: int = 8000,
         max_per_chunk_chars: int = 3000,
-    ) -> tuple[list[tuple[float, ChunkRecord, str]], dict[str, Any]]:
+        detail_level: int = 1,
+        expand_chunk_ids: list[str] | None = None,
+    ) -> tuple[list[tuple[float, ChunkRecord, str]], dict[str, Any], list[dict[str, Any]]]:
         selected: list[tuple[float, ChunkRecord, str]] = []
-        trace: dict[str, Any] = {"budget": {"max_chunks": max_chunks, "max_chars": max_chars, "max_per_chunk_chars": max_per_chunk_chars}, "decisions": []}
+        expand_chunk_ids = expand_chunk_ids or []
+        trace: dict[str, Any] = {
+            "budget": {
+                "max_chunks": max_chunks,
+                "max_chars": max_chars,
+                "max_per_chunk_chars": max_per_chunk_chars,
+                "detail_level": detail_level,
+            },
+            "decisions": [],
+        }
         used_chars = 0
+        extras: list[dict[str, Any]] = []
         for score, chunk, status in candidates:
             if len(selected) >= max_chunks:
+                extras.append(
+                    {
+                        "id": chunk.id,
+                        "status": status,
+                        "score": score,
+                        "reason": self._chunk_reason(chunk, "", status),
+                    }
+                )
                 trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chunks"})
                 continue
-            body = self._read_chunk_body(chunk)
+            body = self._read_chunk_body(chunk) if detail_level >= 3 or chunk.id in expand_chunk_ids else self._chunk_excerpt(chunk, max_chars=max_per_chunk_chars)
             body_chars = min(len(body), max_per_chunk_chars)
             projected = used_chars + body_chars
             if projected > max_chars and selected:
+                extras.append(
+                    {
+                        "id": chunk.id,
+                        "status": status,
+                        "score": score,
+                        "reason": self._chunk_reason(chunk, "", status),
+                    }
+                )
                 trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chars"})
                 continue
             selected.append((score, chunk, status))
@@ -619,8 +912,8 @@ class ExploreCache:
                     "used_chars": used_chars,
                 }
             )
-        trace["final"] = {"selected_chunks": len(selected), "used_chars": used_chars}
-        return selected, trace
+        trace["final"] = {"selected_chunks": len(selected), "used_chars": used_chars, "more_candidates": len(extras)}
+        return selected, trace, extras
 
     def _estimate_source_chars(self, chunk: ChunkRecord) -> int:
         return sum(len(self._safe_read_file(file)) for file in chunk.files)
@@ -640,18 +933,7 @@ class ExploreCache:
         return path.read_text(encoding="utf-8", errors="replace")
 
     def _lookup_preview(self, query: str, max_chunks: int = 1) -> str:
-        index = self._load_index()
-        selected = self._rank_chunks(index, query)[:max_chunks]
-        blocks = []
-        for score, chunk, status in selected:
-            body = self._read_chunk_body(chunk)
-            blocks.append(
-                f"## {chunk.id} [{status}] score={score:.2f}\n"
-                f"- files: {', '.join(chunk.files)}\n"
-                f"- tags: {', '.join(chunk.tags)}\n\n"
-                f"{body.strip()}\n"
-            )
-        return "\n".join(blocks).strip() + "\n"
+        return self.lookup(query, max_chunks=max_chunks, output_format="markdown", detail_level=2)
 
     def _rank_chunks(self, index: IndexData, query: str) -> list[tuple[float, ChunkRecord, str]]:
         candidates = []
@@ -749,16 +1031,60 @@ class ExploreCache:
             parts.append(f"## {file}\n{content}")
         return "\n\n".join(parts)
 
+    def _build_user_lookup_trace(
+        self,
+        query: str,
+        selected: list[tuple[float, ChunkRecord, str]],
+        extras: list[dict[str, Any]],
+        detail_level: int,
+    ) -> dict[str, Any]:
+        if not selected:
+            return {
+                "reason": "no_match",
+                "detail_level": detail_level,
+                "selected_chunks": 0,
+                "expanded": False,
+                "suggested_next_action": "expand_search",
+            }
+        top_score, top_chunk, top_status = selected[0]
+        return {
+            "reason": self._chunk_reason(top_chunk, query, top_status),
+            "detail_level": detail_level,
+            "selected_chunks": len(selected),
+            "top_chunk_id": top_chunk.id,
+            "top_status": top_status,
+            "expanded": detail_level >= 2 or bool(extras),
+            "more_candidates": len(extras),
+            "score": round(top_score, 3),
+            "suggested_next_action": self._suggest_lookup_next_action(selected, extras, detail_level),
+        }
+
+    def _suggest_lookup_next_action(
+        self,
+        selected: list[tuple[float, ChunkRecord, str]],
+        extras: list[dict[str, Any]],
+        detail_level: int,
+    ) -> str:
+        if not selected:
+            return "expand_search"
+        if detail_level < 2:
+            return "expand_top_1"
+        if extras:
+            return "show_more_candidates"
+        if detail_level < 3:
+            return "deep_expand_top_1"
+        return "done"
+
     def _auto_write_from_session(self, session: SessionRecord, no_cache: bool = False) -> dict[str, Any]:
         files = filter_sensitive_paths([_normalize_relpath(f) for f in session.files])
         if no_cache:
-            return {"skipped": True, "reason": "no_cache", "session_id": session.session_id}
+            return {"decision": "skipped", "reason": "no_cache", "confidence": 1.0, "evidence": {"no_cache": True}, "session_id": session.session_id}
         if not files:
-            return {"skipped": True, "reason": "all_files_filtered", "session_id": session.session_id}
+            return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": {"files": session.files}, "session_id": session.session_id}
         if len(files) < 2 and not session.summary:
-            return {"skipped": True, "reason": "low_information", "session_id": session.session_id}
+            return {"decision": "skipped", "reason": "low_information", "confidence": 0.6, "evidence": {"files": files, "summary": bool(session.summary)}, "session_id": session.session_id}
         if self._session_has_dirty_overlap(files):
-            return {"skipped": True, "reason": "dirty_overlap", "session_id": session.session_id}
+            return {"decision": "skipped", "reason": "dirty_overlap", "confidence": 0.8, "evidence": {"files": files}, "session_id": session.session_id}
         task = session.task
         tags = sorted(set([tag for tag in session.tags if not is_sensitive_path(tag)] + self._auto_tags(task, files, session.summary or "")))
         summary = sanitize_summary(session.summary or self._generate_summary(files, tags))
@@ -801,6 +1127,10 @@ class ExploreCache:
         self._rebuild_indexes(index)
         self._save_index(index)
         return {
+            "decision": "written" if not existing else "updated",
+            "reason": "ok",
+            "confidence": 0.95,
+            "evidence": {"files": files, "tags": tags, "session_id": session.session_id},
             "id": chunk_id,
             "path": str(chunk_path),
             "tags": tags,
@@ -827,6 +1157,196 @@ class ExploreCache:
 
     def _estimate_tokens(self, chars: int) -> float:
         return chars / 4.0
+
+    def _estimated_saved_tokens_total(self) -> float:
+        total = 0.0
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                session = SessionRecord.from_dict(load_json(session_path))
+            except Exception:
+                continue
+            if isinstance(session.write_result, dict):
+                payload = session.write_result.get("summary_payload")
+                if isinstance(payload, dict):
+                    total += float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
+        return total
+
+    def _auto_write_success_rate(self) -> float:
+        sessions = 0
+        success = 0
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                session = SessionRecord.from_dict(load_json(session_path))
+            except Exception:
+                continue
+            sessions += 1
+            if isinstance(session.write_result, dict) and session.write_result.get("decision") in {"written", "updated"}:
+                success += 1
+        return 0.0 if not sessions else success / sessions
+
+    def _skip_reason_counts(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                session = SessionRecord.from_dict(load_json(session_path))
+            except Exception:
+                continue
+            if isinstance(session.write_result, dict) and session.write_result.get("decision") == "skipped":
+                reason = session.write_result.get("reason", "unknown")
+                counts[reason] = counts.get(reason, 0) + 1
+        return counts
+
+    def _collect_files_from_events(self, events: list[dict[str, Any]]) -> list[str]:
+        paths: list[str] = []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            payload = event.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            for key in ("path", "file"):
+                value = payload.get(key)
+                if isinstance(value, str):
+                    paths.append(value)
+            for key in ("paths", "files"):
+                value = payload.get(key)
+                if isinstance(value, list):
+                    paths.extend([item for item in value if isinstance(item, str)])
+            for key in ("path", "file"):
+                value = event.get(key)
+                if isinstance(value, str):
+                    paths.append(value)
+            for key in ("paths", "files"):
+                value = event.get(key)
+                if isinstance(value, list):
+                    paths.extend([item for item in value if isinstance(item, str)])
+            payload_message = payload.get("message")
+            if isinstance(payload_message, str):
+                paths.extend(self._extract_paths_from_text(payload_message))
+            message = event.get("message")
+            if isinstance(message, str):
+                paths.extend(self._extract_paths_from_text(message))
+        return paths
+
+    def _extract_paths_from_text(self, text: str) -> list[str]:
+        candidates: list[str] = []
+        for raw in re.findall(r"`([^`]+)`", text):
+            normalized = _normalize_relpath(raw)
+            if self._looks_like_path(normalized):
+                candidates.append(normalized)
+        for raw in re.findall(r"(?<![\w./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", text):
+            normalized = _normalize_relpath(raw)
+            if self._looks_like_path(normalized):
+                candidates.append(normalized)
+        return candidates
+
+    def _looks_like_path(self, path: str) -> bool:
+        if not path or path.startswith(("http://", "https://")):
+            return False
+        if is_sensitive_path(path):
+            return False
+        if "/" not in path and "." not in path:
+            return False
+        return True
+
+    def _build_session_summary(self, session: SessionRecord) -> dict[str, Any]:
+        observed_files = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in session.files] + self._collect_files_from_events(session.events))))
+        event_counts: dict[str, int] = {}
+        lookup_count = 0
+        for event in session.events:
+            etype = event.get("type", "event")
+            event_counts[etype] = event_counts.get(etype, 0) + 1
+            if etype == "lookup":
+                lookup_count += 1
+        write_result = session.write_result or {}
+        chunks_written = 0
+        decision = None
+        reason = None
+        if isinstance(write_result, dict):
+            decision = write_result.get("decision")
+            reason = write_result.get("reason")
+            if decision in {"written", "updated"}:
+                chunks_written = 1
+        lookup_hit = lookup_count > 0
+        estimated_saved_tokens = 0.0
+        if isinstance(write_result, dict):
+            payload = write_result.get("summary_payload")
+            if isinstance(payload, dict):
+                estimated_saved_tokens = float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
+        suggested_next_action = "none"
+        if session.status == "active":
+            if lookup_count == 0 and observed_files:
+                suggested_next_action = "lookup_before_write"
+            elif lookup_count > 0 and not chunks_written:
+                suggested_next_action = "consider_write"
+            elif chunks_written:
+                suggested_next_action = "done"
+        return {
+            "session_id": session.session_id,
+            "status": session.status,
+            "task": session.task,
+            "events": len(session.events),
+            "event_counts": event_counts,
+            "files_observed": len(observed_files),
+            "files": observed_files,
+            "lookup_count": lookup_count,
+            "cache_hit": lookup_hit,
+            "chunks_written": chunks_written,
+            "estimated_saved_tokens": estimated_saved_tokens,
+            "decision": decision,
+            "reason": reason,
+            "suggested_next_action": suggested_next_action,
+        }
+
+    def _run_verification_scenario(self, scenario: str) -> dict[str, Any]:
+        if scenario == "quiet":
+            return self._run_quiet_scenario()
+        if scenario == "recall":
+            return self._run_recall_scenario()
+        return self._run_full_scenario()
+
+    def _run_full_scenario(self) -> dict[str, Any]:
+        session = self.start_session("verification full", source="verify")
+        path = "README.md" if (self.project_root / "README.md").exists() else None
+        events: list[dict[str, Any]] = [{"type": "task_start", "payload": {"task": "verification full"}}]
+        if path:
+            events.append({"type": "read_file", "payload": {"path": path}})
+        result = self.observe_and_maybe_write(
+            session_id=session.session_id,
+            events=events,
+            files=[path] if path else [],
+            lookup_query="explore cache verify",
+            summary="Verification scenario",
+            auto_end=True,
+            feedback_level="quiet",
+        )
+        return result
+
+    def _run_quiet_scenario(self) -> dict[str, Any]:
+        session = self.start_session("verification quiet", source="verify")
+        result = self.observe_and_maybe_write(
+            session_id=session.session_id,
+            events=[{"type": "task_start", "payload": {"task": "verification quiet"}}],
+            lookup_query="quiet verification",
+            auto_end=True,
+            feedback_level="quiet",
+        )
+        return result
+
+    def _run_recall_scenario(self) -> dict[str, Any]:
+        index = self._load_index()
+        top = next(iter(index.chunks.values()), None)
+        if not top:
+            return {"lookup": None, "session_summary": None}
+        lookup_low = json.loads(self.lookup("verification recall", output_format="json", detail_level=1, feedback_level="quiet"))
+        lookup_mid = json.loads(self.lookup("verification recall", output_format="json", detail_level=2, feedback_level="verbose"))
+        lookup_high = json.loads(self.lookup("verification recall", output_format="json", detail_level=3, feedback_level="verbose"))
+        return {
+            "lookup_low": lookup_low,
+            "lookup_mid": lookup_mid,
+            "lookup_high": lookup_high,
+            "top_chunk_id": top.id,
+        }
 
     def _freshness_status(self, chunk: ChunkRecord) -> str:
         if not (self.project_root / chunk.path).exists():
@@ -865,8 +1385,11 @@ class ExploreCache:
         score += len(query_tokens & set(chunk.tags)) * 3.0
         score += len(query_tokens & {token for file in chunk.files for token in _tokenize(file)}) * 2.0
         score += len(query_tokens & {token for directory in chunk.dirs for token in _tokenize(directory)}) * 2.0
-        score += len(query_tokens & {token for token in _tokenize(self._chunk_summary(chunk))}) * 1.2
+        summary_text = self._chunk_summary(chunk)
+        score += len(query_tokens & {token for token in _tokenize(summary_text)}) * 1.2
         score += min(chunk.access_count, 10) * 0.4
+        if summary_text:
+            score += min(len(summary_text) / 200.0, 0.8)
         status_penalty = {
             "fresh": 0.0,
             "warm": -0.5,
@@ -898,6 +1421,48 @@ class ExploreCache:
             f"last_accessed_at: {chunk.last_accessed_at}\n"
             f"invalidated: {chunk.invalidated}\n"
         )
+
+    def _chunk_reason(self, chunk: ChunkRecord, query: str, status: str) -> str:
+        query_tokens = set(_tokenize(query))
+        tag_hits = sorted(query_tokens & set(chunk.tags))
+        file_hits = sorted(query_tokens & {token for file in chunk.files for token in _tokenize(file)})
+        dir_hits = sorted(query_tokens & {token for directory in chunk.dirs for token in _tokenize(directory)})
+        summary_hits = sorted(query_tokens & {token for token in _tokenize(self._chunk_summary(chunk))})
+        parts = []
+        if tag_hits:
+            parts.append(f"tags={','.join(tag_hits[:3])}")
+        if file_hits:
+            parts.append(f"files={','.join(file_hits[:3])}")
+        if dir_hits:
+            parts.append(f"dirs={','.join(dir_hits[:3])}")
+        if summary_hits:
+            parts.append(f"summary={','.join(summary_hits[:3])}")
+        parts.append(f"status={status}")
+        if chunk.access_count:
+            parts.append(f"hot={chunk.access_count}")
+        return "; ".join(parts)
+
+    def _chunk_excerpt(self, chunk: ChunkRecord, max_chars: int = 400) -> str:
+        body = self._read_chunk_body(chunk)
+        if not body:
+            return ""
+        text = []
+        seen_heading = False
+        for line in body.splitlines():
+            if line.startswith("#"):
+                seen_heading = True
+                continue
+            if not line.strip():
+                continue
+            text.append(line.strip())
+            if len(" ".join(text)) >= max_chars:
+                break
+        if not text and seen_heading:
+            return ""
+        excerpt = " ".join(text)
+        if len(excerpt) > max_chars:
+            excerpt = excerpt[: max_chars - 3].rstrip() + "..."
+        return excerpt
 
 
 def _normalize_relpath(path: str) -> str:

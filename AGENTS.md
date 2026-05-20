@@ -11,7 +11,7 @@
 如果做了实质性的代码探索（读过 3+ 个相关文件，形成了有用的架构理解），在会话结束前调用：
 
 ```bash
-python3 /Users/abab/.Codex/scripts/explore-cache.py write \
+python3 -m explore_cache.cli write \
   --project . \
   --task "<本次任务>" \
   --files <读过的关键文件路径> \
@@ -30,17 +30,17 @@ python3 /Users/abab/.Codex/scripts/explore-cache.py write \
 
 ```bash
 # 查看缓存状态
-python3 /Users/abab/.Codex/scripts/explore-cache.py status
+python3 -m explore_cache.cli status
 
 # 列出所有缓存
-python3 /Users/abab/.Codex/scripts/explore-cache.py status --list
+python3 -m explore_cache.cli status --list
 
 # 查看某个缓存内容
-python3 /Users/abab/.Codex/scripts/explore-cache.py status --show <chunk_id>
+python3 -m explore_cache.cli status --show <chunk_id>
 
 # 使某个目录的缓存失效
-python3 /Users/abab/.Codex/scripts/explore-cache.py invalidate --dir src/auth
+python3 -m explore_cache.cli invalidate --dir src/auth
 
 # 重建索引（index.json 损坏时）
-python3 /Users/abab/.Codex/scripts/explore-cache.py status --rebuild-index
+python3 -m explore_cache.cli status --rebuild-index
 ```

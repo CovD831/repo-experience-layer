@@ -4,7 +4,9 @@
 
 ## 会话开始
 
-自动通过 pre-start hook 注入相关缓存。无需手动操作。
+```bash
+python3 -m explore_cache.cli lookup --project . --query "<任务关键词>" 2>/dev/null || true
+```
 
 ## 会话结束
 

@@ -141,6 +141,17 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
         "files": {},
         "instructions": [],
     },
+    "codex": {
+        "files": {},
+        "instructions": [
+            "✅ Codex CLI uses the global config only",
+            "",
+            "Next steps:",
+            "  1. Run `explore-cache config --agent codex --global`",
+            "  2. Restart Codex CLI",
+            "  3. Run `codex mcp list` to verify connection",
+        ],
+    },
 }
 
 # ── Global configuration definitions ───────────────────────────────────
