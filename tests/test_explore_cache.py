@@ -649,6 +649,168 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertTrue(should_remind)
             self.assertEqual(evidence["read_count"], 3)
 
+    def test_claude_hook_auto_writes_from_transcript_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            for name in ("a.py", "b.py", "c.py"):
+                (root / "src" / name).write_text(f"{name} = True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/a.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/b.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/c.py"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            from explore_cache.claude_hooks import _auto_write_from_transcript
+
+            result = _auto_write_from_transcript(root, transcript)
+            self.assertIn(result["decision"], {"written", "updated"})
+            self.assertEqual(result["source"], "claude-hook")
+            self.assertEqual(result["files"], ["src/a.py", "src/b.py", "src/c.py"])
+            self.assertEqual(result["metadata"]["capture_mode"], "transcript")
+            self.assertEqual(result["quality_rank"], "hook-derived")
+
+            cache = ExploreCache(str(root))
+            payload = json.loads(cache.lookup("transcript exploration", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(len(payload["results"]), 1)
+            self.assertEqual(payload["results"][0]["files"], ["src/a.py", "src/b.py", "src/c.py"])
+
+            stats = json.loads(cache.stats("json"))
+            self.assertEqual(stats["auto_captured_chunks"], 1)
+            self.assertEqual(stats["source_counts"]["claude-hook"], 1)
+
+    def test_claude_hook_skips_docs_and_shallow_single_dir_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            (root / "src" / "b.py").write_text("B = 1\n", encoding="utf-8")
+            (root / "README.md").write_text("hello\n", encoding="utf-8")
+            (root / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "README.md"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "docs/guide.md"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/a.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/b.py"}}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            from explore_cache.claude_hooks import _auto_write_from_transcript
+
+            result = _auto_write_from_transcript(root, transcript)
+            self.assertEqual(result["decision"], "skipped")
+            self.assertIn(result["reason"], {"insufficient_code_reads", "shallow_single_directory_scan"})
+
+    def test_ingest_exploration_events_auto_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "config").mkdir()
+            (root / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            (root / "src" / "b.py").write_text("B = 1\n", encoding="utf-8")
+            (root / "config" / "app.json").write_text("{\"ok\": true}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.ingest_exploration_events(
+                task="inspect runtime layout",
+                events=[
+                    {"type": "task_start", "payload": {"task": "inspect runtime layout"}},
+                    {"type": "search", "payload": {"query": "app config"}},
+                    {"type": "read_file", "payload": {"path": "src/a.py"}},
+                    {"type": "read_file", "payload": {"path": "src/b.py"}},
+                    {"type": "read_file", "payload": {"path": "config/app.json"}},
+                    {"type": "lookup", "payload": {"query": "runtime layout"}},
+                    {"type": "task_end", "payload": {"done": True}},
+                ],
+                source="event-derived",
+                metadata={"capture_mode": "events", "quality_rank": "event-derived"},
+            )
+            self.assertIn(result["write_decision"]["decision"], {"written", "updated"})
+            self.assertEqual(result["write_decision"]["quality_rank"], "event-derived")
+            session_summary = result["summary_payload"]
+            self.assertEqual(session_summary["source"], "event-derived")
+            self.assertEqual(session_summary["metadata"]["capture_mode"], "events")
+
+            report = json.loads(cache.report("json"))
+            self.assertEqual(report["auto_captured_chunks"], 1)
+            self.assertEqual(report["quality_counts"]["event-derived"], 1)
+
+    def test_debug_auto_capture_reports_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "debug.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.debug_auto_capture(
+                events=[
+                    {"type": "task_start", "payload": {"task": "debug"}},
+                    {"type": "read_file", "payload": {"path": "src/debug.py"}},
+                    {"type": "task_end", "payload": {"done": True}},
+                ],
+                source="event-derived",
+                task="debug",
+            )
+            self.assertIn(result["decision"], {"skip", "write"})
+            self.assertIn("phase_scores", result)
+            self.assertIn("event_counts", result)
+
+    def test_prefer_chunk_rewards_quality_rank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "winner.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            high = cache.write("winner", ["src/winner.py"], summary="High quality summary", tags=["winner"])
+            low = cache.write("winner low", ["src/winner.py"], summary="Low summary", tags=["winner"])
+            index = cache._load_index()
+            index.chunks[high["id"]].metadata["quality_rank"] = "event-derived"
+            index.chunks[low["id"]].metadata["quality_rank"] = "hook-derived"
+            chosen = cache._prefer_chunk(index.chunks[high["id"]], index.chunks[low["id"]])
+            self.assertEqual(chosen.id, high["id"])
+
     def test_claude_code_config_merges_existing_hooks(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
             home = Path(tmp_home)

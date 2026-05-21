@@ -4,19 +4,14 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .core import ExploreCache
 
 
 REMINDER_FILE = ".claude/explore-cache-write-reminder.json"
 WRITE_TOOL_PATTERN = re.compile(r"(?:^|[._-])write(?:$|[._-])|^Write$")
-
-
-@dataclass
-class TranscriptSignals:
-    read_files: set[str]
-    has_cache_write: bool
 
 
 def _project_dir() -> Path:
@@ -66,7 +61,7 @@ def _looks_like_path(value: str) -> bool:
     return len(value) < 300
 
 
-def _extract_signals(transcript_path: Path) -> TranscriptSignals:
+def _extract_signals(transcript_path: Path) -> tuple[set[str], bool]:
     read_files: set[str] = set()
     has_cache_write = False
 
@@ -89,17 +84,84 @@ def _extract_signals(transcript_path: Path) -> TranscriptSignals:
                 if _looks_like_path(candidate):
                     read_files.add(candidate)
 
-    return TranscriptSignals(read_files=read_files, has_cache_write=has_cache_write)
+    return read_files, has_cache_write
+
+
+def _normalize_project_paths(project_dir: Path, paths: set[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in sorted(paths):
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            try:
+                rel = candidate.resolve().relative_to(project_dir.resolve())
+            except ValueError:
+                continue
+            value = rel.as_posix()
+        else:
+            value = candidate.as_posix().lstrip("./")
+        if not value or value.startswith(".."):
+            continue
+        full_path = project_dir / value
+        if not full_path.exists() or not full_path.is_file():
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        normalized.append(value)
+    return normalized
+
+
+def _build_transcript_events(project_dir: Path, transcript_path: Path) -> dict[str, Any]:
+    read_files, has_cache_write = _extract_signals(transcript_path)
+    files = _normalize_project_paths(project_dir, read_files)
+    events: list[dict[str, Any]] = []
+    if files:
+        events.append({"type": "task_start", "payload": {"task": f"{project_dir.name} transcript exploration"}})
+        for path in files:
+            events.append({"type": "read_file", "payload": {"path": path}})
+        events.append({"type": "task_end", "payload": {"source": "transcript"}})
+    return {
+        "files": files,
+        "read_count": len(files),
+        "has_cache_write": has_cache_write,
+        "events": events,
+    }
 
 
 def _should_remind(transcript_path: Path) -> tuple[bool, dict[str, Any]]:
-    signals = _extract_signals(transcript_path)
-    enough_reads = len(signals.read_files) >= 3
-    should_remind = enough_reads and not signals.has_cache_write
+    read_files, has_cache_write = _extract_signals(transcript_path)
+    enough_reads = len(read_files) >= 3
+    should_remind = enough_reads and not has_cache_write
     return should_remind, {
-        "read_files": sorted(signals.read_files),
-        "read_count": len(signals.read_files),
-        "has_cache_write": signals.has_cache_write,
+        "read_files": sorted(read_files),
+        "read_count": len(read_files),
+        "has_cache_write": has_cache_write,
+    }
+
+
+def _auto_write_task(project_dir: Path, files: list[str]) -> str:
+    if files:
+        return f"{project_dir.name} transcript exploration: {', '.join(files[:2])}"
+    return f"{project_dir.name} transcript exploration"
+
+
+def _auto_write_from_transcript(project_dir: Path, transcript_path: Path) -> dict[str, Any]:
+    signals = _build_transcript_events(project_dir, transcript_path)
+    if signals["has_cache_write"]:
+        return {"decision": "skipped", "reason": "cache_write_already_present", "evidence": {"read_count": signals["read_count"]}}
+    cache = ExploreCache(str(project_dir))
+    payload = cache.ingest_exploration_events(
+        task=_auto_write_task(project_dir, signals["files"]),
+        events=signals["events"],
+        files=signals["files"],
+        source="claude-hook",
+        metadata={"capture_mode": "transcript", "quality_rank": "hook-derived"},
+    )
+    return payload.get("write_decision") or {
+        "decision": "skipped",
+        "reason": "no_write_decision",
+        "evidence": {"read_count": signals["read_count"]},
     }
 
 
@@ -107,8 +169,8 @@ def _reminder_message(evidence: dict[str, Any]) -> str:
     files = evidence.get("read_files") or []
     sample = ", ".join(files[:3]) if files else "multiple files"
     return (
-        "Explore Cache reminder: you have read enough context to consider saving a cache entry. "
-        f"Recent files: {sample}. Ask the user whether to run `explore-cache write`."
+        "Explore Cache reminder: useful exploration was detected but auto-capture skipped it. "
+        f"Recent files: {sample}. Consider a manual `explore-cache write` if the findings are worth keeping."
     )
 
 
@@ -155,14 +217,18 @@ def main() -> int:
     transcript_path = Path(transcript_raw) if isinstance(transcript_raw, str) and transcript_raw else None
 
     if event_name in {"Stop", "SessionEnd"} and transcript_path is not None:
+        write_result = _auto_write_from_transcript(project_dir, transcript_path)
+        if write_result.get("decision") in {"written", "updated"}:
+            _clear_state(project_dir)
+            return 0
         should_remind, evidence = _should_remind(transcript_path)
-        if should_remind:
+        if should_remind and write_result.get("reason") != "cache_write_already_present":
             _write_state(
                 project_dir,
                 {
                     "pending": True,
                     "evidence": evidence,
-                    "message": _reminder_message(evidence),
+                    "message": _reminder_message({**evidence, "auto_write_reason": write_result.get("reason")}),
                 },
             )
         else:

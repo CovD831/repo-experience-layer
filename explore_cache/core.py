@@ -33,6 +33,13 @@ from .storage import (
 from .storage.sqlite_store import SqliteStore, _sanitize_fts, FTS_BM25_FLOOR
 from .sync import SyncManager
 
+QUALITY_RANK_ORDER = {
+    "event-derived": 4,
+    "manual-with-summary": 3,
+    "hook-derived": 2,
+    "manual-without-summary": 1,
+}
+
 
 def _now() -> str:
     return iso_now()
@@ -41,6 +48,25 @@ def _now() -> str:
 def _fingerprint(path: Path) -> str:
     stat = path.stat()
     return f"{path.as_posix()}::{int(stat.st_mtime)}::{stat.st_size}"
+
+
+AUTO_CAPTURE_DOC_EXTENSIONS = {
+    ".md", ".mdx", ".rst", ".txt", ".adoc", ".org", ".rtf",
+}
+AUTO_CAPTURE_CODE_EXTENSIONS = {
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".json", ".yml", ".yaml",
+    ".toml", ".ini", ".cfg", ".conf", ".sh", ".bash", ".zsh", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".kt", ".swift", ".rb", ".php", ".css", ".scss",
+    ".html", ".sql", ".proto",
+}
+AUTO_CAPTURE_IGNORED_NAMES = {
+    "readme", "changelog", "license", "copying", "notice",
+}
+AUTO_CAPTURE_IGNORED_PARTS = {
+    ".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".venv", "venv", "dist", "build", "coverage", ".next",
+    ".nuxt", ".cache", "tmp", "temp",
+}
 
 
 class ExploreCache:
@@ -104,6 +130,7 @@ class ExploreCache:
         agent_role: str = "main",
         parent_session_id: str | None = None,
         source: str = "auto",
+        metadata: dict[str, Any] | None = None,
     ) -> SessionRecord:
         self.init()
         session = SessionRecord(
@@ -116,6 +143,7 @@ class ExploreCache:
             created_at=_now(),
             updated_at=_now(),
             status="active",
+            metadata=dict(metadata or {}),
         )
         self._save_session(session)
         return session
@@ -139,6 +167,39 @@ class ExploreCache:
             )
         session.updated_at = _now()
         self._save_session(session)
+
+    def ingest_exploration_events(
+        self,
+        *,
+        task: str,
+        events: list[dict[str, Any]],
+        files: list[str] | None = None,
+        tags: list[str] | None = None,
+        summary: str | None = None,
+        source: str = "event-derived",
+        agent_role: str = "main",
+        parent_session_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        auto_end: bool = True,
+        no_cache: bool = False,
+    ) -> dict[str, Any]:
+        session = self.start_session(
+            task,
+            agent_role=agent_role,
+            parent_session_id=parent_session_id,
+            source=source,
+            metadata=metadata,
+        )
+        return self.observe_and_maybe_write(
+            session_id=session.session_id,
+            events=events,
+            files=files,
+            tags=tags,
+            summary=summary,
+            source=source,
+            auto_end=auto_end,
+            no_cache=no_cache,
+        )
 
     def end_session(
         self,
@@ -465,6 +526,8 @@ class ExploreCache:
         hit_count = 0
         skip_reasons: dict[str, int] = {}
         write_success = 0
+        auto_captured = 0
+        source_counts: dict[str, int] = {}
         hot_chunks = []
         for chunk in chunks:
             status = self._freshness_status(chunk)
@@ -483,6 +546,9 @@ class ExploreCache:
                     "status": status,
                 }
             )
+            source_counts[chunk.source] = source_counts.get(chunk.source, 0) + 1
+            if chunk.source in {"claude-hook", "hook-derived", "event-derived"}:
+                auto_captured += 1
         for session_path in self.sessions_dir.glob("*.json"):
             try:
                 session = SessionRecord.from_dict(load_json(session_path))
@@ -506,6 +572,8 @@ class ExploreCache:
             "estimated_saved_tokens_total": self._estimated_saved_tokens_total(),
             "freshness": freshness,
             "invalidated": invalidated,
+            "auto_captured_chunks": auto_captured,
+            "source_counts": source_counts,
             "hot_chunks": hot_chunks[:5],
         }
         if output_format == "json":
@@ -516,9 +584,11 @@ class ExploreCache:
             f"total_accesses: {payload['total_accesses']}",
             f"hit_rate: {payload['hit_rate']:.3f}",
             f"auto_write_success_rate: {payload['auto_write_success_rate']:.3f}",
+            f"auto_captured_chunks: {payload['auto_captured_chunks']}",
             f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
             f"invalidated: {payload['invalidated']}",
             f"freshness: {json.dumps(freshness, ensure_ascii=False, sort_keys=True)}",
+            f"source_counts: {json.dumps(source_counts, ensure_ascii=False, sort_keys=True)}",
             "hot_chunks:",
         ]
         for chunk in hot_chunks[:5]:
@@ -559,6 +629,14 @@ class ExploreCache:
 
         hot_chunks.sort(key=lambda item: item["access_count"], reverse=True)
         duplicate_groups = [sorted(ids) for ids in duplicates.values() if len(ids) > 1]
+        auto_captured_chunks = [chunk.id for chunk in chunks if chunk.source in {"claude-hook", "hook-derived", "event-derived"}]
+        source_counts: dict[str, int] = {}
+        quality_counts: dict[str, int] = {}
+        for chunk in chunks:
+            source_counts[chunk.source] = source_counts.get(chunk.source, 0) + 1
+            quality = (chunk.metadata or {}).get("quality_rank")
+            if isinstance(quality, str) and quality:
+                quality_counts[quality] = quality_counts.get(quality, 0) + 1
 
         sample = self._select_benchmark_chunk(chunks)
         sample_report = self._benchmark_sample(sample) if sample else None
@@ -580,8 +658,13 @@ class ExploreCache:
             "auto_write_success_rate": self._auto_write_success_rate(),
             "skip_reason_counts": self._skip_reason_counts(),
             "estimated_saved_tokens_total": self._estimated_saved_tokens_total(),
+            "auto_captured_chunks": len(auto_captured_chunks),
+            "source_counts": source_counts,
+            "quality_counts": quality_counts,
             "hot_chunks": hot_chunks[:5],
             "duplicate_groups": duplicate_groups,
+            "duplicate_group_count": len(duplicate_groups),
+            "duplicate_suppression_winners": self._duplicate_group_winners(duplicate_groups, index),
             "missing_chunks": missing_chunks,
             "dirty_chunks": dirty_chunks[:10],
             "benchmark": sample_report,
@@ -598,7 +681,11 @@ class ExploreCache:
             f"status_counts: {json.dumps(status_counts, ensure_ascii=False, sort_keys=True)}",
             f"hit_rate: {payload['hit_rate']:.3f}",
             f"auto_write_success_rate: {payload['auto_write_success_rate']:.3f}",
+            f"auto_captured_chunks: {payload['auto_captured_chunks']}",
             f"skip_reason_counts: {json.dumps(payload['skip_reason_counts'], ensure_ascii=False, sort_keys=True)}",
+            f"source_counts: {json.dumps(payload['source_counts'], ensure_ascii=False, sort_keys=True)}",
+            f"quality_counts: {json.dumps(payload['quality_counts'], ensure_ascii=False, sort_keys=True)}",
+            f"duplicate_group_count: {payload['duplicate_group_count']}",
             f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
         ]
         if sample_report:
@@ -731,6 +818,7 @@ class ExploreCache:
                 session.status = "active" if event_type == "task_start" else "ended"
             if event_type == "task_end":
                 auto_end = True
+        session = self._load_session(session.session_id)
         observed_files = self._collect_files_from_events(recorded_events)
         if files:
             observed_files.extend(files)
@@ -895,6 +983,138 @@ class ExploreCache:
         head = ", ".join(files[:3])
         tail = f"tags: {', '.join(tags[:5])}" if tags else "no tags"
         return sanitize_summary(f"Exploration covers {head}. {tail}.")
+
+    def _normalized_task_name(self, task: str, files: list[str]) -> str:
+        normalized = (task or "").strip()
+        if normalized and normalized.lower() not in {"observe", "auto", "task", "explore"}:
+            return normalized
+        groups = self._group_files_for_summary(files)
+        if groups:
+            head = ", ".join(f"{name}({count})" for name, count in groups[:3])
+            return f"Inspect {head}"
+        if files:
+            return f"Inspect {', '.join(files[:2])}"
+        return "Inspect captured exploration"
+
+    def _group_files_for_summary(self, files: list[str]) -> list[tuple[str, int]]:
+        buckets: dict[str, int] = {}
+        for file in files:
+            path = Path(file)
+            top = path.parts[0] if path.parts else "."
+            if top in {"src", "config", "schemas", "tests", "docs"}:
+                key = top
+            elif path.suffix:
+                key = path.suffix.lstrip(".")
+            else:
+                key = "misc"
+            buckets[key] = buckets.get(key, 0) + 1
+        return sorted(buckets.items(), key=lambda item: (-item[1], item[0]))
+
+    def _auto_capture_summary(self, files: list[str], source: str, metadata: dict[str, Any]) -> str:
+        groups = self._group_files_for_summary(files)
+        if groups:
+            focus = ", ".join(f"{name}({count})" for name, count in groups[:3])
+        else:
+            focus = ", ".join(files[:3]) if files else "no files"
+        capture_mode = metadata.get("capture_mode", "session")
+        return sanitize_summary(
+            f"Auto-captured exploration from {source} via {capture_mode}. "
+            f"Coverage: {focus}."
+        )
+
+    def _is_auto_capture_candidate(self, relpath: str) -> bool:
+        path = Path(relpath)
+        suffix = path.suffix.lower()
+        stem = path.stem.lower()
+        parts = {part.lower() for part in path.parts}
+        if stem in AUTO_CAPTURE_IGNORED_NAMES:
+            return False
+        if parts & AUTO_CAPTURE_IGNORED_PARTS:
+            return False
+        if suffix in AUTO_CAPTURE_DOC_EXTENSIONS:
+            return False
+        if suffix:
+            return suffix in AUTO_CAPTURE_CODE_EXTENSIONS
+        return any(token in stem for token in ("dockerfile", "makefile", "justfile"))
+
+    def _auto_capture_reason(self, session: SessionRecord, files: list[str]) -> dict[str, Any]:
+        event_counts: dict[str, int] = {}
+        for event in session.events:
+            etype = event.get("type", "event")
+            event_counts[etype] = event_counts.get(etype, 0) + 1
+        filtered_files = [file for file in files if self._is_auto_capture_candidate(file)]
+        unique_dirs = {path_prefix(file) or "." for file in filtered_files}
+        repeated_focus = len(filtered_files) - len(set(filtered_files))
+        lookup_count = event_counts.get("lookup", 0)
+        search_count = event_counts.get("search", 0)
+        read_count = event_counts.get("read_file", 0) + event_counts.get("read", 0)
+        task_wrapup = event_counts.get("task_end", 0) > 0
+        confidence = 0.0
+        reasons: list[str] = []
+        phase_scores: dict[str, float] = {
+            "candidate_filter": 0.0,
+            "coverage": 0.0,
+            "intent": 0.0,
+            "revisit": 0.0,
+        }
+
+        if len(filtered_files) >= 3:
+            confidence += 0.45
+            phase_scores["candidate_filter"] += 0.2
+            phase_scores["coverage"] += 0.25
+            reasons.append("enough_files")
+        else:
+            return {
+                "decision": "skip",
+                "reason": "insufficient_code_reads",
+                "confidence": 0.25,
+                "files": filtered_files,
+                "event_counts": event_counts,
+                "phase_scores": phase_scores,
+            }
+        if len(unique_dirs) >= 2:
+            confidence += 0.2
+            phase_scores["coverage"] += 0.2
+            reasons.append("multi_dir")
+        elif repeated_focus <= 0 and read_count <= len(filtered_files) and not task_wrapup and lookup_count == 0 and search_count == 0:
+            return {
+                "decision": "skip",
+                "reason": "shallow_single_directory_scan",
+                "confidence": 0.35,
+                "files": filtered_files,
+                "event_counts": event_counts,
+                "phase_scores": phase_scores,
+            }
+        if lookup_count > 0:
+            confidence += 0.15
+            phase_scores["intent"] += 0.15
+            reasons.append("lookup")
+        if search_count > 0:
+            confidence += 0.1
+            phase_scores["intent"] += 0.1
+            reasons.append("search")
+        if event_counts.get("note", 0) > 0:
+            confidence += 0.05
+            phase_scores["intent"] += 0.05
+            reasons.append("note")
+        if task_wrapup:
+            confidence += 0.15
+            phase_scores["intent"] += 0.15
+            reasons.append("task_end")
+        if repeated_focus > 0:
+            confidence += 0.05
+            phase_scores["revisit"] += 0.05
+            reasons.append("revisit")
+
+        return {
+            "decision": "write" if confidence >= 0.6 else "skip",
+            "reason": "auto_capture_ready" if confidence >= 0.6 else "low_information",
+            "confidence": min(confidence, 0.98),
+            "files": filtered_files,
+            "event_counts": event_counts,
+            "signals": reasons,
+            "phase_scores": phase_scores,
+        }
 
     def _render_body(self, task: str, files: list[str], tags: list[str], summary: str) -> str:
         lines = [
@@ -1277,8 +1497,12 @@ class ExploreCache:
         return winners
 
     def _prefer_chunk(self, left: ChunkRecord, right: ChunkRecord) -> ChunkRecord:
-        left_key = (left.updated_at or "", left.access_count, left.id)
-        right_key = (right.updated_at or "", right.access_count, right.id)
+        left_quality = QUALITY_RANK_ORDER.get((left.metadata or {}).get("quality_rank", ""), 0)
+        right_quality = QUALITY_RANK_ORDER.get((right.metadata or {}).get("quality_rank", ""), 0)
+        left_summary_len = len(self._chunk_summary(left).strip())
+        right_summary_len = len(self._chunk_summary(right).strip())
+        left_key = (left_quality, left.access_count, left_summary_len, left.updated_at or "", left.id)
+        right_key = (right_quality, right.access_count, right_summary_len, right.updated_at or "", right.id)
         return left if left_key >= right_key else right
 
     def _budget_suppressed(self, trace: dict[str, Any], extras: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1308,6 +1532,54 @@ class ExploreCache:
             "count": len(sessions),
             "active": sum(1 for path in sessions if json.loads(path.read_text(encoding="utf-8")).get("status") == "active"),
             "ended": sum(1 for path in sessions if json.loads(path.read_text(encoding="utf-8")).get("status") == "ended"),
+        }
+
+    def _duplicate_group_winners(self, duplicate_groups: list[list[str]], index: IndexData) -> list[str]:
+        winners: list[str] = []
+        for group in duplicate_groups:
+            chunks = [index.chunks[item] for item in group if item in index.chunks]
+            if not chunks:
+                continue
+            winner = chunks[0]
+            for candidate in chunks[1:]:
+                winner = self._prefer_chunk(winner, candidate)
+            winners.append(winner.id)
+        return winners
+
+    def debug_auto_capture(
+        self,
+        *,
+        session_id: str | None = None,
+        events: list[dict[str, Any]] | None = None,
+        files: list[str] | None = None,
+        source: str = "event-derived",
+        task: str = "debug auto capture",
+    ) -> dict[str, Any]:
+        if session_id:
+            session = self._load_session(session_id)
+        else:
+            session = SessionRecord(
+                session_id="debug",
+                project_root=str(self.project_root),
+                task=task,
+                source=source,
+                status="ended",
+                files=list(files or []),
+                events=list(events or []),
+                metadata={},
+            )
+        merged_files = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in session.files] + self._collect_files_from_events(session.events))))
+        gate = self._auto_capture_reason(session, merged_files)
+        return {
+            "task": session.task,
+            "source": session.source,
+            "files": merged_files,
+            "decision": gate.get("decision"),
+            "reason": gate.get("reason"),
+            "confidence": gate.get("confidence"),
+            "signals": gate.get("signals", []),
+            "event_counts": gate.get("event_counts", {}),
+            "phase_scores": gate.get("phase_scores", {}),
         }
 
     def _safe_read_file(self, relpath: str) -> str:
@@ -1507,13 +1779,45 @@ class ExploreCache:
             return {"decision": "skipped", "reason": "no_cache", "confidence": 1.0, "evidence": {"no_cache": True}, "session_id": session.session_id}
         if not files:
             return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": {"files": session.files}, "session_id": session.session_id}
-        if len(files) < 2 and not session.summary:
+        capture_metadata = dict(session.metadata or {})
+        quality_rank = capture_metadata.get("quality_rank")
+        if session.source in {"claude-hook", "hook-derived", "event-derived"}:
+            gate = self._auto_capture_reason(session, files)
+            files = gate.get("files", files)
+            capture_metadata["capture_confidence"] = gate.get("confidence", 0.0)
+            capture_metadata["auto_write_reason"] = gate.get("reason")
+            capture_metadata["event_counts"] = gate.get("event_counts", {})
+            capture_metadata["signals"] = gate.get("signals", [])
+            if session.source in {"claude-hook", "hook-derived"}:
+                capture_metadata.setdefault("capture_mode", "transcript")
+                capture_metadata.setdefault("quality_rank", "hook-derived")
+            elif session.source == "event-derived":
+                capture_metadata.setdefault("capture_mode", "events")
+                capture_metadata.setdefault("quality_rank", "event-derived")
+            if gate.get("decision") != "write":
+                session.metadata = capture_metadata
+                self._save_session(session)
+                return {
+                    "decision": "skipped",
+                    "reason": gate.get("reason", "low_information"),
+                    "confidence": gate.get("confidence", 0.5),
+                    "evidence": {"files": files, "summary": bool(session.summary), "signals": gate.get("signals", [])},
+                    "session_id": session.session_id,
+                    "source": session.source,
+                    "metadata": capture_metadata,
+                }
+        elif len(files) < 2 and not session.summary:
             return {"decision": "skipped", "reason": "low_information", "confidence": 0.6, "evidence": {"files": files, "summary": bool(session.summary)}, "session_id": session.session_id}
         if self._session_has_dirty_overlap(files):
             return {"decision": "skipped", "reason": "dirty_overlap", "confidence": 0.8, "evidence": {"files": files}, "session_id": session.session_id}
         task = session.task
         tags = sorted(set([tag for tag in session.tags if not is_sensitive_path(tag)] + self._auto_tags(task, files, session.summary or "")))
-        summary = sanitize_summary(session.summary or self._generate_summary(files, tags))
+        if session.summary:
+            summary = sanitize_summary(session.summary)
+        elif session.source in {"claude-hook", "hook-derived", "event-derived"}:
+            summary = self._auto_capture_summary(files, session.source, capture_metadata)
+        else:
+            summary = sanitize_summary(self._generate_summary(files, tags))
         index = self._load_index()
         base_commit = self.ctx.head_commit
         dirs = watched_dirs_from_files(files)
@@ -1547,16 +1851,19 @@ class ExploreCache:
             parent_session_id=session.parent_session_id,
             agent_role=session.agent_role,
             source=session.source,
+            metadata=capture_metadata,
         )
         atomic_write_text(chunk_path, markdown_frontmatter(frontmatter.to_dict(), body))
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
         candidates = self._detect_candidates(chunk_id, index)
+        session.metadata = capture_metadata
+        self._save_session(session)
         return {
             "decision": "written" if not existing else "updated",
             "reason": "ok",
-            "confidence": 0.95,
+            "confidence": capture_metadata.get("capture_confidence", 0.95),
             "evidence": {"files": files, "tags": tags, "session_id": session.session_id},
             "id": chunk_id,
             "path": str(chunk_path),
@@ -1566,6 +1873,8 @@ class ExploreCache:
             "agent_role": session.agent_role,
             "parent_session_id": session.parent_session_id,
             "source": session.source,
+            "quality_rank": quality_rank or capture_metadata.get("quality_rank"),
+            "metadata": capture_metadata,
             "candidates": candidates,
             "judgment_required": len(candidates) > 0,
         }
@@ -1714,6 +2023,8 @@ class ExploreCache:
             "session_id": session.session_id,
             "status": session.status,
             "task": session.task,
+            "source": session.source,
+            "metadata": session.metadata,
             "events": len(session.events),
             "event_counts": event_counts,
             "files_observed": len(observed_files),

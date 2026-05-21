@@ -108,6 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auto-end", action="store_true")
     p.add_argument("--no-cache", action="store_true")
 
+    p = sub.add_parser("debug-auto-capture")
+    p.add_argument("--project", default=".")
+    p.add_argument("--session-id")
+    p.add_argument("--events", default="[]")
+    p.add_argument("--files", nargs="*")
+    p.add_argument("--source", default="event-derived")
+    p.add_argument("--task", default="debug auto capture")
+
     p = sub.add_parser("config")
     p.add_argument("--agent", required=True,
                    choices=["claude-code", "cursor", "windsurf", "copilot",
@@ -257,6 +265,16 @@ def main(argv: list[str] | None = None) -> int:
             feedback_level=args.feedback_level,
             auto_end=args.auto_end,
             no_cache=args.no_cache,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.command == "debug-auto-capture":
+        payload = json.loads(args.events)
+        result = cache.debug_auto_capture(
+            session_id=args.session_id,
+            events=payload,
+            files=args.files,
+            source=args.source,
+            task=args.task,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
     elif args.command == "verify":

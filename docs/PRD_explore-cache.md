@@ -14,7 +14,7 @@ Explore Cache 的定位不是“替模型思考”，而是“做一层稳定的
 
 1. 五个命令：init、lookup、write、status、invalidate
 2. 本地 `explore-cache/` 目录，含 `index.json` 和 `chunks/`
-3. 手动 write 模式（Agent 显式调用，不依赖 transcript 解析）
+3. 手动 write 模式（Agent 显式调用，作为自动沉淀的兜底与高质量覆盖）
 4. Git 新鲜度检测（文件级 + 目录级，五级状态）
 5. 简单 tag/dir 匹配 + 评分排序
 
@@ -501,7 +501,10 @@ Agent 可通过 `--no-cache` 参数跳过本次 write。
 
 ### 14.1 Hook 契约
 
-**MVP 策略**：不依赖 Claude Code hook 的 transcript 能力（该能力尚未公开稳定）。MVP 采用 **Agent 显式调用 write 命令**，hook 仅做可选的 lookup 注入。
+**当前策略演进**：MVP 起点是显式 `write` 为主；后续版本逐步把自动沉淀提升为默认路径。当前方向是双轨并行：
+- 短期继续使用 hook/transcript 做高精度自动沉淀
+- 中期把普通探索统一收敛到结构化 event 流
+- 显式 `write` 保留为兜底与高质量人工覆盖
 
 ### 14.2 lookup hook
 
@@ -763,7 +766,7 @@ python explore-cache.py status --project /tmp/explore-cache-demo --rebuild-index
 | 缓存文件过大 | 定期压缩：合并低访问频率的 chunk，删除已不存在的目录对应的 chunk |
 | hooks 脚本执行失败 | 静默降级 — 不阻塞正常会话流程 |
 | 项目不是 git 仓库 | fallback 到文件 mtime 做过期检测 |
-| Claude Code hook API 不稳定 | MVP 用手动 write，hook 仅做可选 lookup |
+| Claude Code hook API 不稳定 | 自动沉淀失败时静默降级；保留手动 write 作为稳定兜底 |
 | summary 被 Agent 写入敏感信息 | 敏感信息扫描 + prompt injection 防护 |
 | index.json 损坏 | 从 chunks/*.md 自动重建（--rebuild-index） |
 | write 并发冲突 | 写锁 + 30 秒超时 + 静默跳过 |

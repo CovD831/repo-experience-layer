@@ -34,6 +34,7 @@ class ChunkRecord:
     parent_session_id: str | None = None
     agent_role: str | None = None
     source: str = "manual"
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChunkRecord":
@@ -60,6 +61,7 @@ class ChunkRecord:
             "parent_session_id": self.parent_session_id,
             "agent_role": self.agent_role,
             "source": self.source,
+            "metadata": self.metadata,
         }
 
 
@@ -115,6 +117,7 @@ class SessionRecord:
     tags: list[str] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     write_result: dict[str, Any] | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionRecord":
@@ -134,6 +137,7 @@ class SessionRecord:
             tags=list(data.get("tags", [])),
             events=list(data.get("events", [])),
             write_result=data.get("write_result"),
+            metadata=dict(data.get("metadata", {})),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -153,6 +157,7 @@ class SessionRecord:
             "tags": self.tags,
             "events": self.events,
             "write_result": self.write_result,
+            "metadata": self.metadata,
         }
 
 

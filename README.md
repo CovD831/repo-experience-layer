@@ -6,6 +6,8 @@ It stores code-exploration results on disk, reuses them across sessions, and use
 
 Explore Cache is designed as a stable external memory layer for agents: keep the lower layer simple and non-intrusive, and make the upper layer as automatic and invisible as possible. It helps agents look up prior exploration, record useful discoveries, and reuse context without forcing a rigid thinking flow.
 
+Automatic capture is the default direction: when useful code exploration is detected, Explore Cache should try to persist it without requiring the user to explicitly ask for `explore_cache`. Manual `write` remains the fallback and the high-quality override when the agent has a better summary to save.
+
 ## Features
 
 - **Core**: Persist exploration chunks, reuse across sessions, git-aware freshness
@@ -153,6 +155,7 @@ Codex CLI uses the same stdio MCP server as the other agents, so it gets the sam
 - Marks chunks stale when watched files or directories change
 - Exposes `init`, `write`, `lookup`, `status`, and `invalidate`
 - Provides `session-start`, `session-end`, `session-summary`, and `observe_and_maybe_write` for lightweight automation
+- Automatically captures qualifying exploration from hook-derived transcripts and structured event flows
 - Provides `stats` for access counts, freshness, and cache health
 - Provides `report` for estimated and optional DeepSeek-validated token savings
 - **Conflict detection**: Returns `candidates[]` on write when overlapping chunks exist; scan/judge CLI for managing conflict relations
@@ -219,6 +222,8 @@ In addition to tools, the server now exposes:
 ### Mode 2: SessionStart hook (lightweight, query on startup)
 
 On each Claude Code session start, automatically lookup cached entries matching your task.
+
+At session stop/end, hook-derived transcript signals can also trigger conservative auto-capture. This path is intentionally high-precision: it prefers skipping weak evidence over creating noisy chunks, and silently degrades back to reminder/manual-write behavior when confidence is low.
 
 Add to `~/.claude/settings.json` or project `.claude/settings.json`:
 
