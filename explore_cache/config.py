@@ -20,7 +20,17 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
                         "args": ["--project", "."],
                         "env": {},
                         "disabled": False,
-                        "autoApprove": [],
+                        "autoApprove": [
+                            "lookup",
+                            "status",
+                            "session-summary",
+                            "session-show",
+                            "session-start",
+                            "session-event",
+                            "explore-workflow",
+                            "observe_and_maybe_write",
+                            "write",
+                        ],
                     }
                 }
             },

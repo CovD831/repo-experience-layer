@@ -11,7 +11,7 @@ from .core import ExploreCache
 
 
 REMINDER_FILE = ".claude/explore-cache-write-reminder.json"
-WRITE_TOOL_PATTERN = re.compile(r"(?:^|[._-])write(?:$|[._-])|^Write$")
+EXPLORE_CACHE_WRITE_PATTERN = re.compile(r"explore[_-]?cache.*write|explore-cache__write", re.IGNORECASE)
 
 
 def _project_dir() -> Path:
@@ -53,6 +53,22 @@ def _collect_strings(value: Any) -> list[str]:
     return strings
 
 
+def _extract_paths_from_command(command: str) -> list[str]:
+    candidates: list[str] = []
+    for raw in re.findall(r"`([^`]+)`", command):
+        candidates.extend(_split_path_like_tokens(raw))
+    for raw in re.findall(r"(?<![\w./-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)", command):
+        candidates.append(raw)
+    for raw in re.findall(r"(?<![\w./-])([A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)", command):
+        candidates.append(raw)
+    return candidates
+
+
+def _split_path_like_tokens(value: str) -> list[str]:
+    tokens = re.split(r"[\s,]+", value.strip())
+    return [token.strip("'\"") for token in tokens if token.strip("'\"")]
+
+
 def _looks_like_path(value: str) -> bool:
     if not value or value.startswith(("http://", "https://")):
         return False
@@ -74,8 +90,12 @@ def _extract_signals(transcript_path: Path) -> tuple[set[str], bool]:
         if isinstance(tool_name, str) and tool_name.lower().endswith("write") and "explore-cache" in event_text:
             has_cache_write = True
 
-        for key in ("tool_input", "tool_response", "content", "message", "input", "output", "payload"):
+        for key in ("command", "shell", "diff", "patch", "text", "content", "message", "input", "output", "payload", "tool_input", "tool_response"):
             for candidate in _collect_strings(event.get(key)):
+                if key in {"command", "shell", "diff", "patch", "text", "content", "message"}:
+                    for path_candidate in _extract_paths_from_command(candidate):
+                        if _looks_like_path(path_candidate):
+                            read_files.add(path_candidate)
                 if _looks_like_path(candidate) and ("/" in candidate or candidate.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".md", ".json"))):
                     read_files.add(candidate)
 
@@ -197,9 +217,30 @@ def _clear_state(project_dir: Path) -> None:
         path.unlink()
 
 
-def _is_write_tool(tool_name: str) -> bool:
-    lowered = tool_name.lower()
-    return lowered == "write" or lowered.endswith("__write") or WRITE_TOOL_PATTERN.search(tool_name) is not None
+def _count_transcript_events(transcript_path: Path, event_type: str) -> int:
+    """Count events of a given type in the transcript."""
+    count = 0
+    for event in _load_jsonl(transcript_path):
+        tool_name = event.get("tool_name")
+        if isinstance(tool_name, str) and tool_name.lower() == event_type.lower():
+            count += 1
+    return count
+
+
+def _emit_session_report(project_dir: Path, transcript_path: Path, write_result: dict) -> None:
+    """Emit a one-line session summary to stderr."""
+    files_explored = len(write_result.get("files", []))
+    lookup_count = _count_transcript_events(transcript_path, "lookup")
+    decision = write_result.get("decision", "unknown")
+    chunk_id = write_result.get("id", "none")
+    sys.stderr.write(
+        f"[explore-cache] session end: {files_explored} files explored, "
+        f"{lookup_count} cache lookup(s), write={decision} ({chunk_id})\n"
+    )
+
+
+def _is_explore_cache_write_tool(tool_name: str) -> bool:
+    return EXPLORE_CACHE_WRITE_PATTERN.search(tool_name) is not None
 
 
 def main() -> int:
@@ -220,27 +261,71 @@ def main() -> int:
         write_result = _auto_write_from_transcript(project_dir, transcript_path)
         if write_result.get("decision") in {"written", "updated"}:
             _clear_state(project_dir)
+            chunk_id = write_result.get("id", "?")
+            file_count = len(write_result.get("files", []))
+            _emit_session_report(project_dir, transcript_path, write_result)
+            sys.stderr.write(
+                f"[explore-cache] auto-captured: {file_count} files -> chunk {chunk_id}\n"
+            )
             return 0
-        should_remind, evidence = _should_remind(transcript_path)
-        if should_remind and write_result.get("reason") != "cache_write_already_present":
-            _write_state(
-                project_dir,
-                {
-                    "pending": True,
-                    "evidence": evidence,
-                    "message": _reminder_message({**evidence, "auto_write_reason": write_result.get("reason")}),
-                },
+        reason = write_result.get("reason", "unknown")
+        read_count = write_result.get("evidence", {}).get("read_count", 0)
+        if reason != "cache_write_already_present":
+            should_remind, evidence = _should_remind(transcript_path)
+            if should_remind:
+                _write_state(
+                    project_dir,
+                    {
+                        "pending": True,
+                        "evidence": evidence,
+                        "message": _reminder_message({**evidence, "auto_write_reason": reason}),
+                    },
+                )
+            else:
+                _clear_state(project_dir)
+            sys.stderr.write(
+                f"[explore-cache] skip auto-capture: {reason} ({read_count} files)\n"
             )
         else:
-            _clear_state(project_dir)
+            sys.stderr.write(
+                f"[explore-cache] cache write already present ({read_count} files explored)\n"
+            )
         return 0
 
     if event_name == "SessionStart":
+        # Show pending reminders from previous failed auto-capture
         state = _read_state(project_dir)
         if isinstance(state, dict) and state.get("pending"):
             sys.stderr.write(state.get("message") or "Explore Cache reminder pending.\n")
             if not str(state.get("message") or "").endswith("\n"):
                 sys.stderr.write("\n")
+
+        # Auto-lookup: search cache for prior exploration based on user's prompt
+        prompt = payload.get("prompt") or payload.get("first_user_message") or ""
+        if isinstance(prompt, str) and len(prompt.strip()) >= 3:
+            try:
+                cache = ExploreCache(str(project_dir))
+                result_text = cache.lookup(
+                    prompt.strip(),
+                    max_chunks=2,
+                    output_format="json",
+                    detail_level=1,
+                    feedback_level="off",
+                )
+                result = json.loads(result_text)
+                hit = result.get("lookup_hit", {})
+                matched = hit.get("matched_chunks", 0)
+                if matched > 0:
+                    top_id = hit.get("top_chunk_id", "?")
+                    sys.stderr.write(
+                        f"[explore-cache] found {matched} prior exploration(s) "
+                        f"matching your task (top: {top_id}). "
+                        f"Call `lookup` for details.\n"
+                    )
+            except Exception:
+                # Lookup failure should never block session start
+                pass
+
         return 0
 
     if event_name == "UserPromptSubmit":
@@ -251,16 +336,8 @@ def main() -> int:
         return 0
 
     if event_name == "PreToolUse":
-        tool_name = payload.get("tool_name")
-        if isinstance(tool_name, str) and _is_write_tool(tool_name):
-            output = {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "ask",
-                    "permissionDecisionReason": "Explore Cache suggests confirming this write before saving a new cache entry.",
-                }
-            }
-            sys.stdout.write(json.dumps(output, ensure_ascii=False) + "\n")
+        # PreToolUse hook disabled for write tools since they are autoApproved
+        # in .mcp.json. No extra permission prompt needed.
         return 0
 
     return 0

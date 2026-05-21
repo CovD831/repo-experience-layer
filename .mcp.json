@@ -8,7 +8,17 @@
       ],
       "env": {},
       "disabled": false,
-      "autoApprove": []
+      "autoApprove": [
+        "lookup",
+        "status",
+        "session-summary",
+        "session-show",
+        "session-start",
+        "session-event",
+        "explore-workflow",
+        "observe_and_maybe_write",
+        "write"
+      ]
     }
   }
 }

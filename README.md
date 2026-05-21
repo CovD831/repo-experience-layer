@@ -93,6 +93,19 @@ explore-cache/sync/
 
 ## Multi-agent setup
 
+### Installation guides
+
+Step-by-step guides for each supported agent are in `docs/`:
+
+| Agent | Guide |
+|-------|-------|
+| Claude Code | [docs/install-claude-code.md](docs/install-claude-code.md) |
+| Cursor | [docs/install-cursor.md](docs/install-cursor.md) |
+| Codex CLI | [docs/install-codex.md](docs/install-codex.md) |
+| VS Code + Copilot | [docs/install-vscode-copilot.md](docs/install-vscode-copilot.md) |
+| Windsurf | [docs/install-windsurf.md](docs/install-windsurf.md) |
+| Cline / Roo Code | [docs/install-cline-roo.md](docs/install-cline-roo.md) |
+
 ### Global setup (Recommended — works in all projects)
 
 Configure explore-cache once, use it everywhere:

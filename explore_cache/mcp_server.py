@@ -109,6 +109,15 @@ class ExploreCacheMCPServer:
                         "logging": {"structured": False},
                     },
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                    "instructions": (
+                        "Passive cache for code exploration. "
+                        "Before reading code, call `lookup` to find prior exploration. "
+                        "At session end, call `explore-workflow` with auto_end=true, "
+                        "or `write` to persist findings. "
+                        "On Claude Code, Stop/SessionEnd hooks auto-capture from transcript. "
+                        "Write when: 3+ files read with useful findings. "
+                        "Skip: typos, git-derivable changes, sensitive files."
+                    ),
                 },
             )
         if method == "tools/list":
@@ -324,7 +333,13 @@ class ExploreCacheMCPServer:
         return [
             {
                 "name": "lookup",
-                "description": "Search cached exploration results for a code task or question.",
+                "description": (
+                    "Search the code exploration cache before reading files. "
+                    "Use when starting a task you may have explored before, or checking "
+                    "if prior sessions documented patterns about this area.\n\n"
+                    "Returns matched chunks with file lists, tags, and excerpts. "
+                    "If no matches, proceed to read code normally."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -342,7 +357,15 @@ class ExploreCacheMCPServer:
             },
             {
                 "name": "explore-workflow",
-                "description": "High-level workflow that can start or reuse a session, run lookup, record events, and optionally auto-write a cache entry.",
+                "description": (
+                    "Primary entry point for code exploration. Call this BEFORE starting any code task — "
+                    "it automatically starts a session, looks up prior exploration in the cache, records "
+                    "events from your work, and writes back findings when the session ends.\n\n"
+                    "Usage: Call with task='<what you are doing>' and query='<search keywords for cache>'. "
+                    "The workflow handles session lifecycle (start → lookup → observe → auto-write → end) "
+                    "in a single call. Set auto_end=true to auto-close the session after recording events.\n\n"
+                    "This is the preferred tool — use it instead of calling lookup/write/session-* individually."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -361,7 +384,13 @@ class ExploreCacheMCPServer:
             },
             {
                 "name": "write",
-                "description": "Persist a useful code exploration chunk.",
+                "description": (
+                    "Write findings after exploring code and forming reusable understanding.\n\n"
+                    "Write when: you read 3+ files, discovered non-obvious patterns or relationships, "
+                    "or the findings would help a future agent avoid re-reading the same code.\n"
+                    "Skip when: simple fixes, changes derivable from git diff, or sensitive files.\n\n"
+                    "Auto-deduplicates by file signature. Updates existing entries rather than creating duplicates."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -429,7 +458,11 @@ class ExploreCacheMCPServer:
             },
             {
                 "name": "session-end",
-                "description": "Close a tracked session and optionally write a chunk.",
+                "description": (
+                    "Close a tracked exploration session. Automatically evaluates whether to write "
+                    "a cache chunk based on files read, events recorded, and information depth.\n\n"
+                    "Prefer `explore-workflow` with auto_end=true instead of managing sessions manually."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {

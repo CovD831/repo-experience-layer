@@ -692,6 +692,61 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(stats["auto_captured_chunks"], 1)
             self.assertEqual(stats["source_counts"]["claude-hook"], 1)
 
+    def test_claude_hook_extracts_paths_from_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            for name in ("a.py", "b.py", "c.py"):
+                (root / "src" / name).write_text(f"{name} = True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            transcript = root / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"tool_name": "shell", "command": "rg -n 'hello' src/a.py src/b.py"}),
+                        json.dumps({"tool_name": "apply_patch", "patch": "*** Update File: src/c.py\n"}),
+                        json.dumps({"tool_name": "command", "message": "git diff -- src/a.py"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            from explore_cache.claude_hooks import _extract_signals
+
+            files, has_cache_write = _extract_signals(transcript)
+            self.assertFalse(has_cache_write)
+            self.assertTrue({"src/a.py", "src/b.py", "src/c.py"}.issubset(files))
+
+    def test_collect_files_from_events_parses_command_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "src" / "alpha.py").write_text("alpha = 1\n", encoding="utf-8")
+            (root / "src" / "beta.py").write_text("beta = 1\n", encoding="utf-8")
+            (root / "src" / "gamma.py").write_text("gamma = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            events = [
+                {"type": "shell", "payload": {"command": "sed -n '1,20p' src/alpha.py"}},
+                {"type": "apply_patch", "payload": {"patch": "*** Update File: src/beta.py\n"}},
+                {"type": "diff", "payload": {"text": "git diff -- src/gamma.py"}},
+                {"type": "read_file", "payload": {"message": "inspect `src/alpha.py` and `src/beta.py`"}},
+            ]
+            files = cache._collect_files_from_events(events)
+            self.assertTrue({"src/alpha.py", "src/beta.py", "src/gamma.py"}.issubset(set(files)))
+
     def test_claude_hook_skips_docs_and_shallow_single_dir_scan(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -725,7 +780,7 @@ class ExploreCacheTests(unittest.TestCase):
 
             result = _auto_write_from_transcript(root, transcript)
             self.assertEqual(result["decision"], "skipped")
-            self.assertIn(result["reason"], {"insufficient_code_reads", "shallow_single_directory_scan"})
+            self.assertIn(result["reason"], {"insufficient_code_reads", "shallow_single_directory_scan", "low_information"})
 
     def test_ingest_exploration_events_auto_writes(self):
         with tempfile.TemporaryDirectory() as tmp:

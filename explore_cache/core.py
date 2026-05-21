@@ -1063,6 +1063,11 @@ class ExploreCache:
             phase_scores["candidate_filter"] += 0.2
             phase_scores["coverage"] += 0.25
             reasons.append("enough_files")
+        elif len(filtered_files) >= 2:
+            confidence += 0.35
+            phase_scores["candidate_filter"] += 0.15
+            phase_scores["coverage"] += 0.2
+            reasons.append("two_files")
         else:
             return {
                 "decision": "skip",
@@ -1076,7 +1081,7 @@ class ExploreCache:
             confidence += 0.2
             phase_scores["coverage"] += 0.2
             reasons.append("multi_dir")
-        elif repeated_focus <= 0 and read_count <= len(filtered_files) and not task_wrapup and lookup_count == 0 and search_count == 0:
+        elif repeated_focus <= 0 and read_count <= 1 and not task_wrapup and lookup_count == 0 and search_count == 0:
             return {
                 "decision": "skip",
                 "reason": "shallow_single_directory_scan",
@@ -1939,6 +1944,7 @@ class ExploreCache:
         for event in events:
             if not isinstance(event, dict):
                 continue
+            event_type = event.get("type")
             payload = event.get("payload") or {}
             if not isinstance(payload, dict):
                 continue
@@ -1958,12 +1964,29 @@ class ExploreCache:
                 value = event.get(key)
                 if isinstance(value, list):
                     paths.extend([item for item in value if isinstance(item, str)])
+            for key in ("command", "diff", "patch", "text", "content"):
+                value = payload.get(key)
+                if isinstance(value, str):
+                    paths.extend(self._extract_paths_from_text(value))
+            for key in ("command", "diff", "patch", "text", "content"):
+                value = event.get(key)
+                if isinstance(value, str):
+                    paths.extend(self._extract_paths_from_text(value))
             payload_message = payload.get("message")
             if isinstance(payload_message, str):
                 paths.extend(self._extract_paths_from_text(payload_message))
             message = event.get("message")
             if isinstance(message, str):
                 paths.extend(self._extract_paths_from_text(message))
+            if isinstance(event_type, str) and event_type in {"command", "shell", "diff", "patch", "apply_patch", "git_diff"}:
+                for key in ("command", "diff", "patch", "text", "content", "message"):
+                    value = payload.get(key)
+                    if isinstance(value, str):
+                        paths.extend(self._extract_paths_from_text(value))
+                for key in ("command", "diff", "patch", "text", "content", "message"):
+                    value = event.get(key)
+                    if isinstance(value, str):
+                        paths.extend(self._extract_paths_from_text(value))
         return paths
 
     def _extract_paths_from_text(self, text: str) -> list[str]:
