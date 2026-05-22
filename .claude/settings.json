@@ -17,8 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{execSync}=require('child_process'),p=require('path'),h=require('os').homedir();execSync(\\\"node \\\"+p.join(h,'.claude/hooks/security-guard.js'),{stdio:'inherit'})\"",
-            "timeout": 5
+            "command": "python3 -m explore_cache.claude_hooks"
           }
         ]
       }
@@ -29,8 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{execSync}=require('child_process'),p=require('path'),h=require('os').homedir();execSync(\\\"node \\\"+p.join(h,'.claude/hooks/session-summary.js'),{stdio:'inherit'})\"",
-            "timeout": 15
+            "command": "python3 -m explore_cache.claude_hooks"
           }
         ]
       }
@@ -41,8 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{execSync}=require('child_process'),p=require('path'),h=require('os').homedir();execSync(\\\"node \\\"+p.join(h,'.claude/hooks/session-start.js'),{stdio:'inherit'})\"",
-            "timeout": 10
+            "command": "python3 -m explore_cache.claude_hooks"
           }
         ]
       }
@@ -53,8 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{execSync}=require('child_process'),p=require('path'),h=require('os').homedir();execSync(\\\"node \\\"+p.join(h,'.claude/hooks/stop-summary.js'),{stdio:'inherit'})\"",
-            "timeout": 10
+            "command": "python3 -m explore_cache.claude_hooks"
           }
         ]
       }
@@ -65,8 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"const{execSync}=require('child_process'),p=require('path'),h=require('os').homedir();execSync(\\\"node \\\"+p.join(h,'.claude/hooks/skill-forced-eval.js'),{stdio:'inherit'})\"",
-            "timeout": 10
+            "command": "python3 -m explore_cache.claude_hooks"
           }
         ]
       }
