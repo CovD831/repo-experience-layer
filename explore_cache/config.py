@@ -217,6 +217,34 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
             "  1. Run `explore-cache config --agent codex --global`",
             "  2. Restart Codex CLI",
             "  3. Run `codex mcp list` to verify connection",
+            "  4. Codex Desktop can add a thread heartbeat for silent wrap-up via `explore-workflow` with `auto_end: true`",
+            "  5. Codex CLI remains a 弱自动化 fallback without heartbeat-driven auto-capture",
+        ],
+    },
+    "codex-desktop": {
+        "files": {},
+        "instructions": [
+            "✅ Codex Desktop uses the same global MCP config as Codex CLI",
+            "",
+            "Next steps:",
+            "  1. Run `explore-cache config --agent codex --global` if MCP is not installed yet",
+            "  2. Create a Codex Desktop thread heartbeat or follow-up that calls `explore-workflow` or `observe_and_maybe_write` with `auto_end: true`",
+            "  3. Reuse the active `session_id` when available; if no session exists, the heartbeat should silently skip",
+            "  4. Treat the heartbeat as a silent wrap-up automation, not a new task planner",
+            "  5. Codex CLI remains the weak-automation fallback path without heartbeat-driven auto-capture",
+        ],
+    },
+    "codex-desktop-automation": {
+        "files": {},
+        "instructions": [
+            "✅ Codex Desktop automation install path is ready",
+            "",
+            "Next steps:",
+            "  1. Make sure MCP is already installed with `explore-cache config --agent codex --global`",
+            "  2. Create a thread heartbeat automation for the current thread",
+            "  3. Keep the automation in the same thread so it can reuse the active session_id",
+            "  4. Use the heartbeat as a one-step follow-up install path for silent wrap-up",
+            "  5. Re-run this installer to refresh the automation instead of creating duplicates",
         ],
     },
 }
@@ -528,6 +556,9 @@ def generate_global_config(agent: str) -> list[str]:
     output_lines.append(f"  1. Restart your agent(s)")
     output_lines.append(f"  2. Verify MCP connection")
     output_lines.append(f"  3. The server works in every project via dynamic workspace variables")
+    if agent == "codex":
+        output_lines.append(f"  4. Codex Desktop can add a thread heartbeat for silent wrap-up via `explore-workflow` with `auto_end: true`")
+        output_lines.append(f"  5. Codex CLI remains a 弱自动化 fallback without heartbeat-driven auto-capture")
 
     return output_lines
 

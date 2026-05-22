@@ -5,7 +5,15 @@
 ## 工作方式
 
 - **Claude Code**: Stop/SessionEnd hooks 自动从 transcript 扫描你读过的文件。如果读了 3+ 文件且有有价值的发现，自动写入缓存。无需手动操作。
-- **其他客户端**: 调用 `explore-workflow` MCP 工具（推荐）或单独调用 `lookup` + `write`。
+- **Codex Desktop**: 开始任务前优先调用 `explore-workflow`。接近收尾时优先再调用一次 `explore-workflow`，并带上 `auto_end: true`，让 heartbeat 或线程收口逻辑静默补做写入判断。
+- **Codex Desktop lifecycle**: Desktop 路径会自动处理 thread-scoped session 的复用、失效恢复和静默收尾，不需要手工维护 thread index。
+- **其他客户端 / Codex CLI**: 调用 `explore-workflow` MCP 工具（推荐）或单独调用 `lookup` + `write`。这是弱自动化降级路径，不承诺 Claude / Codex Desktop 那种无感收口。
+
+## Codex 默认约束
+
+- **Codex Desktop**: 先 `explore-workflow(task/query)`，结束时 `explore-workflow(..., auto_end: true)`。
+- **Codex CLI**: 同样优先 `explore-workflow`，但没有 heartbeat 兜底时，需要 agent 自己在收尾阶段主动调用。
+- **共同原则**: explore-cache 只做被动缓存和流程优化，不替 agent 或 LLM 做任务决策。
 
 ## 可选手动控制
 

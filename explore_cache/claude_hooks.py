@@ -74,6 +74,8 @@ def _looks_like_path(value: str) -> bool:
         return False
     if "/" not in value and "." not in value:
         return False
+    if "/" not in value and value.count(".") == 1:
+        return False
     return len(value) < 300
 
 
@@ -82,27 +84,32 @@ def _extract_signals(transcript_path: Path) -> tuple[set[str], bool]:
     has_cache_write = False
 
     for event in _load_jsonl(transcript_path):
-        event_text = json.dumps(event, ensure_ascii=False).lower()
-        if "explore-cache" in event_text and "write" in event_text:
-            has_cache_write = True
-
         tool_name = event.get("tool_name")
-        if isinstance(tool_name, str) and tool_name.lower().endswith("write") and "explore-cache" in event_text:
-            has_cache_write = True
 
-        for key in ("command", "shell", "diff", "patch", "text", "content", "message", "input", "output", "payload", "tool_input", "tool_response"):
-            for candidate in _collect_strings(event.get(key)):
-                if key in {"command", "shell", "diff", "patch", "text", "content", "message"}:
-                    for path_candidate in _extract_paths_from_command(candidate):
-                        if _looks_like_path(path_candidate):
-                            read_files.add(path_candidate)
-                if _looks_like_path(candidate) and ("/" in candidate or candidate.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".md", ".json"))):
-                    read_files.add(candidate)
+        # Precise cache write detection: actual MCP tool call names
+        if tool_name and isinstance(tool_name, str):
+            tool_lower = tool_name.lower()
+            if "explore" in tool_lower and "cache" in tool_lower and "write" in tool_lower:
+                has_cache_write = True
+            if "explore" in tool_lower and "write" in tool_lower:
+                has_cache_write = True
 
-        if isinstance(tool_name, str) and tool_name in {"Read", "Grep", "Glob", "LS"}:
-            for candidate in _collect_strings(event):
-                if _looks_like_path(candidate):
-                    read_files.add(candidate)
+        # Path extraction from read-like tools via tool_input
+        if isinstance(tool_name, str) and tool_name in {"Read", "Grep", "Glob", "LS", "Edit", "Write", "Bash"}:
+            tool_input = event.get("tool_input")
+            if isinstance(tool_input, dict):
+                for key in ("path", "file", "target", "pattern"):
+                    val = tool_input.get(key)
+                    if isinstance(val, str) and _looks_like_path(val):
+                        read_files.add(val)
+
+        # Fallback: extract from command/shell/patch fields
+        for key in ("command", "shell", "patch"):
+            val = event.get(key)
+            if isinstance(val, str):
+                for candidate in _extract_paths_from_command(val):
+                    if _looks_like_path(candidate):
+                        read_files.add(candidate)
 
     return read_files, has_cache_write
 

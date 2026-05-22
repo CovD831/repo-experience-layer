@@ -102,3 +102,23 @@ def any_path_matches(paths: Iterable[str], watched_files: Iterable[str], watched
 def watched_dirs_from_files(files: Iterable[str]) -> list[str]:
     dirs = sorted({Path(f).parent.as_posix().lstrip("./") or "." for f in files})
     return dirs
+
+
+def file_exact_match(dirty_paths: Iterable[str], watched_files: Iterable[str]) -> bool:
+    """Check if any dirty file exactly matches a watched file."""
+    dirty_set = {Path(p).as_posix().lstrip("./") for p in dirty_paths}
+    watched_set = {Path(p).as_posix().lstrip("./") for p in watched_files}
+    return bool(dirty_set & watched_set)
+
+
+def is_ancestor(ancestor: str, descendant: str, project_root: str) -> bool:
+    """Check if ancestor commit is an ancestor of descendant."""
+    try:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=project_root,
+            capture_output=True,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False

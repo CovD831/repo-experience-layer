@@ -657,7 +657,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
             (root / "src").mkdir()
             for name in ("a.py", "b.py", "c.py"):
-                (root / "src" / name).write_text(f"{name} = True\n", encoding="utf-8")
+                (root / "src" / name).write_text(f"# {name}\n" + ("x = True\n" * 50), encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
@@ -665,9 +665,9 @@ class ExploreCacheTests(unittest.TestCase):
             transcript.write_text(
                 "\n".join(
                     [
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/a.py"}}),
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/b.py"}}),
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/c.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"file": "src/a.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"file": "src/b.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"file": "src/c.py"}}),
                     ]
                 )
                 + "\n",
@@ -747,18 +747,16 @@ class ExploreCacheTests(unittest.TestCase):
             files = cache._collect_files_from_events(events)
             self.assertTrue({"src/alpha.py", "src/beta.py", "src/gamma.py"}.issubset(set(files)))
 
-    def test_claude_hook_skips_docs_and_shallow_single_dir_scan(self):
+    def test_claude_hook_skips_shallow_two_file_scan(self):
+        """Two tiny code files in one directory should skip (low token count)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
             (root / "src").mkdir()
-            (root / "docs").mkdir()
             (root / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
             (root / "src" / "b.py").write_text("B = 1\n", encoding="utf-8")
-            (root / "README.md").write_text("hello\n", encoding="utf-8")
-            (root / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
@@ -766,10 +764,8 @@ class ExploreCacheTests(unittest.TestCase):
             transcript.write_text(
                 "\n".join(
                     [
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "README.md"}}),
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "docs/guide.md"}}),
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/a.py"}}),
-                        json.dumps({"tool_name": "Read", "tool_input": {"path": "src/b.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"file": "src/a.py"}}),
+                        json.dumps({"tool_name": "Read", "tool_input": {"file": "src/b.py"}}),
                     ]
                 )
                 + "\n",
@@ -780,7 +776,7 @@ class ExploreCacheTests(unittest.TestCase):
 
             result = _auto_write_from_transcript(root, transcript)
             self.assertEqual(result["decision"], "skipped")
-            self.assertIn(result["reason"], {"insufficient_code_reads", "shallow_single_directory_scan", "low_information"})
+            self.assertIn(result["reason"], {"insufficient_code_reads", "low_information"})
 
     def test_ingest_exploration_events_auto_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -843,7 +839,7 @@ class ExploreCacheTests(unittest.TestCase):
                 task="debug",
             )
             self.assertIn(result["decision"], {"skip", "write"})
-            self.assertIn("phase_scores", result)
+            self.assertIn("total_tokens", result)
             self.assertIn("event_counts", result)
 
     def test_prefer_chunk_rewards_quality_rank(self):

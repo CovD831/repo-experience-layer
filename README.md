@@ -1,142 +1,133 @@
 # Explore Cache
 
-Local persistent exploration cache for coding agents.
+为编码代理设计的本地持久化探索缓存。
 
-It stores code-exploration results on disk, reuses them across sessions, and uses git-aware freshness checks to avoid rereading the same parts of a repo.
+它将代码探索结果存储在磁盘上，跨会话复用，并通过 git 感知的 freshness 检查避免重复阅读代码库的相同部分。
 
-Explore Cache is designed as a stable external memory layer for agents: keep the lower layer simple and non-intrusive, and make the upper layer as automatic and invisible as possible. It helps agents look up prior exploration, record useful discoveries, and reuse context without forcing a rigid thinking flow.
+Explore Cache 被设计为代理的稳定外部记忆层：保持底层简单且非侵入，让上层尽可能自动和无感。它帮助代理查找之前的探索结果、记录有用的发现、复用上下文，而无需强制固定的思考流程。
 
-Automatic capture is the default direction: when useful code exploration is detected, Explore Cache should try to persist it without requiring the user to explicitly ask for `explore_cache`. Manual `write` remains the fallback and the high-quality override when the agent has a better summary to save.
+**自动捕获是默认行为**：当检测到有用的代码探索时，Explore Cache 会尝试持久化它，无需用户显式请求 `explore_cache`。手动 `write` 保留为降级路径和高质量覆盖选项。
 
-## Features
+## 特性
 
-- **Core**: Persist exploration chunks, reuse across sessions, git-aware freshness
-- **Conflict Detection** (new): Automatically detect conflicting or duplicate exploration results
-- **FTS5 Search** (new): SQLite full-text search with BM25 ranking for better query matching
-- **Git Sync** (new): Export/import cache chunks between machines via compressed JSONL + manifest
+- **核心**：持久化探索块，跨会话复用，git 感知 freshness
+- **智能自动捕获**：基于 token 量的写入阈值（而非文件数）、文件级 dirty 检测、统一决策门
+- **冲突检测**：自动发现冲突或重复的探索结果
+- **FTS5 搜索**：SQLite 全文搜索 + BM25 排序
+- **Git 同步**：通过压缩 JSONL + manifest 在机器间导出/导入缓存
 
-## Install
+## 安装
 
 ```bash
 python3 -m pip install -e .
 ```
 
-Requires Python 3.7+.
+需要 Python 3.7+。
 
-## Quick start
+## 快速开始
 
 ```bash
 explore-cache init --project /path/to/repo
 explore-cache write --project /path/to/repo \
-  --task "fix login flow" \
+  --task "修复登录流程" \
   --files src/auth/login.ts src/auth/session.ts \
   --tags auth login \
-  --summary "Auth logic is centered in src/auth"
-explore-cache lookup --project /path/to/repo --query "login redirect bug"
+  --summary "Auth 逻辑集中在 src/auth"
+explore-cache lookup --project /path/to/repo --query "登录重定向 bug"
 explore-cache stats --project /path/to/repo
-explore-cache report --project /path/to/repo
 ```
 
-`lookup` now supports `--inject-policy` to control which matches are safe to
-inject into model context. Default is `fresh_warm_only`, which injects only
-`fresh`/`warm` chunks and surfaces stale matches as suppressed candidates.
-V2 also makes lookup progressively reveal chunk sections/leaves so the model
-can receive only the most relevant sub-parts instead of the full body.
+`lookup` 支持 `--inject-policy` 控制哪些匹配可以安全注入到模型上下文。默认 `fresh_warm_only`，仅注入 `fresh`/`warm` 块，将过期匹配作为被抑制候选展示。
 
-## Conflict detection
+## 冲突检测
 
-When writing a chunk that overlaps with existing ones, `write` returns a `candidates[]` list with potential conflicts or duplicates.
+写入与已有块重叠的内容时，`write` 会返回 `candidates[]` 列出潜在冲突或重复项。
 
 ```bash
-# Scan for all potential conflicts
+# 扫描所有潜在冲突
 explore-cache conflicts scan --project . --apply
 
-# List pending conflicts
+# 列出待处理冲突
 explore-cache conflicts list --project .
 
-# Judge a specific conflict
+# 裁决特定冲突
 explore-cache conflicts judge --project . \
   --relation-id rel-abc123 \
   --verdict conflicts \
-  --reason "Contradictory conclusions"
+  --reason "结论矛盾"
 
-# View conflict statistics
+# 查看冲突统计
 explore-cache conflicts stats --project .
 ```
 
-Supported verdicts: `related`, `compatible`, `conflicts`, `duplicate`, `supersedes`, `not_conflict`.
+支持的裁决类型：`related`、`compatible`、`conflicts`、`duplicate`、`supersedes`、`not_conflict`。
 
-## Git sync
+## Git 同步
 
-Export and import cache chunks between machines using append-only compressed JSONL files.
+通过仅追加的压缩 JSONL 文件在机器间导出/导入缓存块。
 
 ```bash
-# Export new chunks
+# 导出新块
 explore-cache sync export --project .
 
-# Check sync status
+# 检查同步状态
 explore-cache sync status --project .
 
-# Import chunks from another machine's sync directory
+# 从另一台机器的同步目录导入
 explore-cache sync import --project . --source-dir /path/to/remote/sync
 ```
 
-Sync data is stored under `explore-cache/sync/`:
+同步数据存储在 `explore-cache/sync/`：
 ```
 explore-cache/sync/
-├── manifest.json          # Chunk index (append-only)
+├── manifest.json          # 块索引（仅追加）
 ├── chunks/
-│   ├── a3f8c1d2.jsonl.gz # Compressed chunk (content-addressed ID)
+│   ├── a3f8c1d2.jsonl.gz # 压缩块（内容寻址 ID）
 │   └── ...
-└── synced.json            # Imported chunk tracking
+└── synced.json            # 已导入块追踪
 ```
 
-## Multi-agent setup
+## 多代理配置
 
-### Installation guides
+### 安装指南
 
-Step-by-step guides for each supported agent are in `docs/`:
+各代理的分步指南在 `docs/` 下：
 
-| Agent | Guide |
-|-------|-------|
+| 代理 | 指南 |
+|------|------|
 | Claude Code | [docs/install-claude-code.md](docs/install-claude-code.md) |
 | Cursor | [docs/install-cursor.md](docs/install-cursor.md) |
-| Codex CLI | [docs/install-codex.md](docs/install-codex.md) |
+| Codex Desktop / CLI | [docs/install-codex.md](docs/install-codex.md) |
 | VS Code + Copilot | [docs/install-vscode-copilot.md](docs/install-vscode-copilot.md) |
 | Windsurf | [docs/install-windsurf.md](docs/install-windsurf.md) |
 | Cline / Roo Code | [docs/install-cline-roo.md](docs/install-cline-roo.md) |
 
-### Global setup (Recommended — works in all projects)
+### 全局配置（推荐 — 所有项目可用）
 
-Configure explore-cache once, use it everywhere:
+一次配置，到处使用：
 
 ```bash
-# For all supported agents at once
+# 所有支持的代理
 explore-cache config --agent all --global
 
-# Or for a specific agent
+# 或指定单个代理
 explore-cache config --agent claude-code --global
 explore-cache config --agent cursor --global
 ```
 
-This writes global MCP config using dynamic workspace variables
-(e.g. `${CLAUDE_PROJECT_DIR}`, `${workspaceFolder}`) so the server
-automatically targets whichever project you're working in.
+使用动态工作区变量（如 `${CLAUDE_PROJECT_DIR}`、`${workspaceFolder}`）写入全局 MCP 配置，自动适配当前项目。
 
-### Per-project setup (Alternative)
-
-If you prefer project-specific config:
+### 项目级配置（替代方案）
 
 ```bash
-explore-cache config --agent claude-code   # creates .mcp.json + .claude/settings.json
-explore-cache config --agent cursor         # creates .cursor/mcp.json
-# ... etc
+explore-cache config --agent claude-code   # 创建 .mcp.json + .claude/settings.json
+explore-cache config --agent cursor         # 创建 .cursor/mcp.json
 ```
 
-### Supported agents
+### 支持的代理
 
-| Agent | Global config file | Project config file |
-|-------|-------------------|---------------------|
+| 代理 | 全局配置文件 | 项目配置文件 |
+|------|-------------|-------------|
 | Claude Code | `~/.claude/settings.json` | `.mcp.json` + `.claude/settings.json` |
 | Cursor | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` | `.codeium/mcp_config.json` |
@@ -146,99 +137,88 @@ explore-cache config --agent cursor         # creates .cursor/mcp.json
 | Continue | `~/.continue/config.json` | — |
 | Codex CLI | `~/.codex/mcp.json` | — |
 
-After running `config`, **restart your agent** and verify the connection (e.g. `claude mcp list` for Claude Code).
+配置后**重启代理**并验证连接（如 Claude Code 用 `claude mcp list`）。
 
-### Codex CLI
+### Codex 平台矩阵
 
-```bash
-# Global setup
-explore-cache config --agent codex --global
+| 平台 | 自动触发方式 | 自动化程度 |
+|------|-------------|-----------|
+| Claude Code | 原生钩子 | 最自动 |
+| Codex Desktop | 心跳 / 跟进收口 | 近乎无感 |
+| Codex CLI | 代理引导 MCP 调用 | 弱自动化降级 |
 
-# Verify
-codex mcp list
-```
+## 功能清单
 
-Codex CLI uses the same stdio MCP server as the other agents, so it gets the same `lookup`, `write`, `resources`, and `prompts` capabilities.
+- 将探索块持久化到 `explore-cache/` 目录下
+- 复用之前的探索作为跨会话记忆，而非模型替代
+- 按查询、标签、路径、访问历史和 freshness 评分匹配
+- 当被监控的文件或目录变更时标记块过期
+- 提供 `init`、`write`、`lookup`、`status`、`invalidate` 等命令
+- 提供 `session-start`、`session-end`、`session-summary`、`observe_and_maybe_write` 用于轻量自动化
+- 自动捕获符合条件的探索（从钩子衍生的转录和结构化事件流）
+- 提供 `stats` 查看访问数、freshness 和缓存健康度
+- 提供 `report` 查看估算的 token 节省量（支持 DeepSeek 验证）
 
-## What it does
+## 集成模式
 
-- Persists exploration chunks under `explore-cache/`
-- Reuses prior exploration as cross-session memory, not a model replacement
-- Scores matches by query, tags, paths, access history, and freshness
-- Marks chunks stale when watched files or directories change
-- Exposes `init`, `write`, `lookup`, `status`, and `invalidate`
-- Provides `session-start`, `session-end`, `session-summary`, and `observe_and_maybe_write` for lightweight automation
-- Automatically captures qualifying exploration from hook-derived transcripts and structured event flows
-- Provides `stats` for access counts, freshness, and cache health
-- Provides `report` for estimated and optional DeepSeek-validated token savings
-- **Conflict detection**: Returns `candidates[]` on write when overlapping chunks exist; scan/judge CLI for managing conflict relations
-- **FTS5 search**: SQLite full-text search with BM25 ranking for queries with 2+ words; automatic fallback to token scoring
-- **Git sync**: Export/import cache chunks as compressed JSONL with content-addressed IDs for cross-machine sharing
+Explore-cache 支持三种集成级别：
 
-## Integration modes
+### 模式 1：MCP 服务器（推荐，完整项目访问）
 
-Explore-cache supports three integration levels. Use whichever fits your workflow:
+完整的 stdio MCP 服务器，任何 MCP 客户端（Claude Code、Cursor 等）均可使用。
 
-### Mode 1: MCP Server (recommended, full project access)
-
-A complete stdio MCP server that any MCP client (Claude Code, Cursor, etc.) can use.
-
-**Step 1** — install the package:
+**第 1 步** — 安装包：
 
 ```bash
 python3 -m pip install -e .
 ```
 
-**Step 2** — generate config for your agent:
+**第 2 步** — 生成配置：
 
 ```bash
-# Global setup (recommended — works in all projects)
+# 全局配置（推荐）
 explore-cache config --agent claude-code --global
 
-# Per-project setup (alternative)
+# 项目级配置
 explore-cache config --agent claude-code
 
-# Or for all agents:
+# 所有代理
 explore-cache config --agent all --global
 ```
 
-**Step 3** — restart your agent and verify:
+**第 3 步** — 重启代理并验证：
 
 ```bash
 claude mcp list
 ```
 
-After restarting, the following MCP capabilities become available:
+可用的 MCP 能力：
 
-| Tool | Purpose |
-|------|---------|
-| `lookup` | Search cache for code exploration results |
-| `write` | Persist exploration findings (returns `candidates[]` on overlap) |
-| `session-start` / `session-end` | Track session context |
-| `session-summary` | Get session recap |
-| `status` | Cache health and chunk count |
-| `stats` | Access patterns and freshness |
-| `invalidate` | Mark chunks stale or delete |
-| `observe_and_maybe_write` | Auto-manage session lifecycle |
-| `explore-workflow` | High-level workflow for lookup + session tracking + optional auto-write |
-| `conflicts` | Scan, list, judge, and compare conflict relations |
-| `sync` | Export/import/cache sync status |
+| 工具 | 用途 |
+|------|------|
+| `lookup` | 搜索缓存的代码探索结果 |
+| `write` | 持久化探索发现（重叠时返回 `candidates[]`） |
+| `session-start` / `session-end` | 跟踪会话上下文 |
+| `session-summary` | 获取会话摘要 |
+| `status` | 缓存健康度和块数量 |
+| `stats` | 访问模式和 freshness |
+| `invalidate` | 标记块过期或删除 |
+| `observe_and_maybe_write` | 自动管理会话生命周期 |
+| `explore-workflow` | 高层工作流：lookup + 会话跟踪 + 可选自动写入 |
+| `conflicts` | 扫描、列出、裁决冲突关系 |
+| `sync` | 导出/导入/同步状态 |
 
-In addition to tools, the server now exposes:
+| 能力 | 用途 |
+|-----------|------|
+| `resources/list` / `resources/read` | 浏览块、会话和缓存状态资源 |
+| `prompts/list` / `prompts/get` | 复用内置工作流提示 |
+| `notifications/message` / `notifications/progress` | 输出日志和进度更新 |
 
-| Capability | Purpose |
-|-----------|---------|
-| `resources/list` / `resources/read` | Browse chunk, session, and cache status resources |
-| `prompts/list` / `prompts/get` | Reuse built-in workflow prompts for startup lookup, wrap-up, and invalidation |
-| `notifications/message` / `notifications/progress` | Surface logs and progress updates during longer MCP operations |
+### 模式 2：SessionStart 钩子（轻量，启动时查询）
 
-### Mode 2: SessionStart hook (lightweight, query on startup)
+每次 Claude Code 会话启动时自动查找匹配任务的缓存条目。
 
-On each Claude Code session start, automatically lookup cached entries matching your task.
-
-At session stop/end, hook-derived transcript signals can also trigger conservative auto-capture. This path is intentionally high-precision: it prefers skipping weak evidence over creating noisy chunks, and silently degrades back to reminder/manual-write behavior when confidence is low.
-
-Add to `~/.claude/settings.json` or project `.claude/settings.json`:
+在 `~/.claude/settings.json` 或项目 `.claude/settings.json` 中添加：
 
 ```json
 {
@@ -259,69 +239,94 @@ Add to `~/.claude/settings.json` or project `.claude/settings.json`:
 }
 ```
 
-At the end of a useful exploration session, write a chunk:
+在有用探索会话结束时手动写入：
 
 ```bash
 explore-cache write \
   --project . \
-  --task "current task" \
+  --task "当前任务" \
   --files src/auth/login.ts src/auth/session.ts \
   --tags auth login \
-  --summary "Short architecture note"
+  --summary "简短架构说明"
 ```
 
-### Mode 3: MCP Adapter (programmatic, for other frameworks)
-
-If you're building on a different MCP framework (not Claude Code's built-in stdio), `ExploreCacheMCPAdapter` in `explore_cache/mcp_adapter.py` wraps the core `ExploreCache` in a simple dataclass:
+### 模式 3：MCP 适配器（编程式，用于其他框架）
 
 ```python
 from explore_cache.mcp_adapter import ExploreCacheMCPAdapter
 
 adapter = ExploreCacheMCPAdapter(project="/path/to/repo")
-adapter.lookup("login authentication")
-adapter.write(task="fix login", files=["src/auth/login.ts"], summary="...")
+adapter.lookup("登录认证")
+adapter.write(task="修复登录", files=["src/auth/login.ts"], summary="...")
 ```
 
-This is **not** a standalone server — it's a thin wrapper for embedding into other MCP frameworks or CLI tools.
+这不是独立服务器——是一个嵌入到其他 MCP 框架的轻量包装器。
 
-## Architecture
+## 架构
 
 ```
 explore_cache/
-├── core.py              # Core ExploreCache: read, write, lookup, staleness
-├── cli.py               # CLI entry point (explore-cache command)
-├── mcp_entry.py         # MCP server entry point (explore-cache-mcp command)
-├── mcp_server.py        # Full JSON-RPC 2.0 stdio server
-├── mcp_adapter.py       # Thin dataclass wrapper for other frameworks
-├── relations.py         # Conflict detection and relation management
-├── sync.py              # Git sync: export/import via compressed JSONL
+├── core.py              # 核心：读写、查找、freshness 检查
+├── cli.py               # CLI 入口（explore-cache 命令）
+├── mcp_entry.py         # MCP 服务器入口（explore-cache-mcp 命令）
+├── mcp_server.py        # 完整 JSON-RPC 2.0 stdio 服务器
+├── mcp_adapter.py       # 其他框架用的轻量 dataclass 包装
+├── relations.py         # 冲突检测和关系管理
+├── sync.py              # Git 同步：压缩 JSONL 导出/导入
+├── config.py            # 多代理 MCP 配置生成
+├── claude_hooks.py      # Claude Code 钩子：转录解析 + 自动捕获
 ├── storage/
-│   ├── __init__.py      # Re-exports from legacy
-│   ├── legacy.py        # File-based chunk storage (JSON + markdown)
-│   └── sqlite_store.py  # SQLite + FTS5 full-text search layer
-├── git_utils.py         # Git-aware freshness checks
-├── security.py          # Sanitization helpers
-└── deepseek.py          # Optional DeepSeek validation
+│   ├── __init__.py      # 从 legacy 重新导出
+│   ├── legacy.py        # 基于文件的块存储（JSON + markdown）
+│   └── sqlite_store.py  # SQLite + FTS5 全文搜索加速层
+├── git_utils.py         # Git 感知 freshness 检查、文件匹配
+├── security.py          # 脱敏处理
+└── deepseek.py          # 可选 DeepSeek 验证
 ```
 
-**Storage layers**: The file-based storage (`storage/legacy.py`) remains the source of truth. SQLite (`storage/sqlite_store.py`) is an optional search acceleration layer that syncs from the file index. If SQLite is unavailable, `lookup()` automatically falls back to token-based scoring.
+**存储层**：文件存储（`storage/legacy.py`）是权威数据源。SQLite（`storage/sqlite_store.py`）是可选的搜索加速层，从文件索引同步。如果 SQLite 不可用，`lookup()` 自动降级为 token 评分。
 
-**MCP server vs adapter relationship**: `mcp_server.py` is the primary integration — it speaks JSON-RPC 2.0 over stdio. `mcp_adapter.py` is a fallback thin wrapper for cases where you need to embed ExploreCache into a non-stdio MCP framework. You typically only need the server.
-
-## Automatic sessions
+## 自动会话
 
 ```bash
-session_id=$(explore-cache session-start --project . --task "inspect module" | jq -r .session_id)
-explore-cache lookup --project . --query "module hello" --session-id "$session_id"
-explore-cache session-end --project . --session-id "$session_id" --files src/mod.py --summary "Module contains hello"
+session_id=$(explore-cache session-start --project . --task "检查模块" | jq -r .session_id)
+explore-cache lookup --project . --query "模块 hello" --session-id "$session_id"
+explore-cache session-end --project . --session-id "$session_id" --files src/mod.py --summary "模块包含 hello"
 explore-cache session-show --project . --session-id "$session_id"
 ```
 
-## DeepSeek report
-
-`report` supports an optional DeepSeek check:
+## DeepSeek 报告
 
 ```bash
 export DEEPSEEK_API_KEY=...
 explore-cache report --project . --deepseek-api-key "$DEEPSEEK_API_KEY"
 ```
+
+## 写入决策逻辑
+
+自动捕获写入使用**置信度评分**系统（阈值 0.55）：
+
+| 信号 | 加分 |
+|------|------|
+| Token ≥ 600 | +0.45 |
+| Token ≥ 300 | +0.40 |
+| 3+ 文件（降级） | +0.30 |
+| 2 文件（降级） | +0.20 |
+| 跨目录 | +0.20 |
+| 调用 lookup/search | +0.15 / +0.10 |
+| 任务收口 | +0.15 |
+| 反复读同一文件（3+） | +0.15 |
+| 反复读同一文件（1-2） | +0.10 |
+| 包含文档文件 | +0.10 |
+
+Token 量按 `字符数 / 4` 粗估，每文件上限 2000。如果置信度不足但会话有手动摘要，可通过 `manual-summary` 标签降级写入。
+
+## 自动捕获改进
+
+最近对转录自动捕获的改进：
+
+- **精确路径提取**：从 `tool_input` 中读取 read 类工具（`Read`、`Grep`、`Glob`、`LS` 等）的文件路径，而非全文搜索事件文本
+- **严格路径验证**：拒绝无斜杠的短点号名（如 `version.json`）
+- **精确缓存写入检测**：检查实际 MCP 工具调用名，而非子串匹配
+- **文件级 dirty 检测**：仅在*已读文件* dirty 时跳过写入，而非整个目录
+- **Git 状态缓存**：`lookup()` 缓存一轮查询的 git dirty/changed 状态，避免每个块都启动子进程

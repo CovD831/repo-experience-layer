@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 FTS_BM25_FLOOR = -2.0
+TOPIC_PRIORITY_SCORE = -1000.0  # Highest priority: topic lookups beat FTS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chunks (
@@ -183,7 +184,7 @@ class SqliteStore:
                 tags=json.loads(row["tags"]) if row["tags"] else [],
                 files=json.loads(row["files"]) if row["files"] else [],
                 status=row["status"],
-                score=-1000.0,  # Highest priority
+                score=TOPIC_PRIORITY_SCORE,  # Highest priority
                 access_count=row["access_count"],
                 created_at=row["created_at"],
             )

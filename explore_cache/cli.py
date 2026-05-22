@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("config")
     p.add_argument("--agent", required=True,
                    choices=["claude-code", "cursor", "windsurf", "copilot",
-                            "cline", "roo", "continue", "codex", "all"])
+                            "cline", "roo", "continue", "codex", "codex-desktop", "codex-desktop-automation", "all"])
     p.add_argument("--project", default=".")
     p.add_argument("--global", action="store_true", dest="global_",
                    help="Write global MCP config for all supported agents")

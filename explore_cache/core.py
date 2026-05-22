@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .deepseek import DeepSeekClient
-from .git_utils import any_path_matches, git_context, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
+from .git_utils import any_path_matches, file_exact_match, git_context, is_ancestor, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
 from .relations import RelationStore
 from .relations import (
     RELATION_CONFLICTS,
@@ -50,8 +50,11 @@ def _fingerprint(path: Path) -> str:
     return f"{path.as_posix()}::{int(stat.st_mtime)}::{stat.st_size}"
 
 
+AUTO_CAPTURE_EXCLUDED_DOC_EXTENSIONS = {
+    ".rtf", ".org",
+}
 AUTO_CAPTURE_DOC_EXTENSIONS = {
-    ".md", ".mdx", ".rst", ".txt", ".adoc", ".org", ".rtf",
+    ".md", ".mdx", ".rst", ".txt", ".adoc",
 }
 AUTO_CAPTURE_CODE_EXTENSIONS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".json", ".yml", ".yaml",
@@ -66,6 +69,11 @@ AUTO_CAPTURE_IGNORED_PARTS = {
     ".git", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache",
     ".ruff_cache", ".venv", "venv", "dist", "build", "coverage", ".next",
     ".nuxt", ".cache", "tmp", "temp",
+}
+AUTO_TAG_STOP_WORDS = {
+    "src", "config", "test", "lib", "app", "core", "utils", "cache", "explore",
+    "the", "and", "for", "with", "from", "into", "via", "base", "common",
+    "model", "type", "service", "module", "helper", "util",
 }
 
 
@@ -321,85 +329,165 @@ class ExploreCache:
             raise ValueError(f"invalid inject_policy: {inject_policy}")
         if workspace_mode not in self.WORKSPACE_MODES:
             raise ValueError(f"invalid workspace_mode: {workspace_mode}")
-        index = self._load_index()
-        if " " in query or len(query) >= 4:
-            candidates = self._rank_chunks_fts(index, query)
-        else:
-            candidates = self._rank_chunks(index, query)
-        injectables, suppressed_prefilter = self._apply_injection_policy(
-            candidates,
-            query=query,
-            inject_policy=inject_policy,
-            workspace_mode=workspace_mode,
-        )
-        selected, trace, extras = self._select_with_budget(
-            injectables,
-            max_chunks=max_chunks,
-            detail_level=detail_level,
-            expand_chunk_ids=expand_chunk_ids or [],
-        )
-        leaf_trace = self._build_leaf_trace(selected, query, detail_level, expand_chunk_ids or [])
-        trace["leaf_trace"] = leaf_trace
-        suppressed_budget = self._budget_suppressed(trace, extras)
-        suppressed_selected = suppressed_prefilter + suppressed_budget
-        suggested_next_action = self._suggest_lookup_next_action(selected, extras, detail_level)
-        trace["suggested_next_action"] = suggested_next_action
-        trace["selected_injected"] = len(selected)
-        trace["selected_suppressed"] = len(suppressed_selected)
-        if suppressed_selected:
-            trace["suppressed_results"] = suppressed_selected
-        for _, chunk, _ in selected:
-            self._touch_chunk(index, chunk.id)
-        self._save_index(index)
-        lookup_hit = {
-            "matched_chunks": len(selected),
-            "top_chunk_id": selected[0][1].id if selected else None,
-            "top_status": selected[0][2] if selected else None,
-        }
-        user_trace = self._build_user_lookup_trace(query, selected, extras, detail_level)
-        debug_trace = trace
-        if output_format == "json":
-            payload = {
-                "query": query,
-                "inject_policy": inject_policy,
-                "workspace_mode": workspace_mode,
-                "trace": debug_trace,
-                "user_trace": user_trace,
-                "debug_trace": debug_trace,
-                "detail_level": detail_level,
-                "feedback_level": feedback_level,
-                "suggested_next_action": suggested_next_action,
-                "lookup_hit": lookup_hit,
-                "results": [
-                    {
-                        "id": chunk.id,
-                        "path": chunk.path,
-                        "files": chunk.files,
-                        "dirs": chunk.dirs,
-                        "tags": chunk.tags,
-                        "status": status,
-                        "score": score,
-                        "injectable": True,
-                        "summary": self._chunk_summary(chunk),
-                        "reason": self._chunk_reason(chunk, query, status),
-                        "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
-                        "sections": leaf_trace.get(chunk.id, []),
-                        **(
-                            {"body": self._read_chunk_body(chunk)}
-                            if detail_level >= 3 or chunk.id in (expand_chunk_ids or [])
-                            else {}
-                        ),
-                        **(
-                            {"excerpt": self._chunk_excerpt(chunk)}
-                            if detail_level >= 2 and detail_level < 3 and chunk.id not in (expand_chunk_ids or [])
-                            else {}
-                        ),
-                    }
-                    for score, chunk, status in selected
-                ],
-                "more_candidates": extras,
-                "suppressed_results": suppressed_selected,
+
+        # Cache git state for this lookup round
+        project_root = str(self.project_root)
+        self._git_dirty_cache = uncommitted_changes(project_root)
+        self._git_changed_cache = tracked_changes_since(self.ctx.head_commit, project_root) if self.ctx.head_commit else []
+
+        try:
+            index = self._load_index()
+            if " " in query or len(query) >= 4:
+                candidates = self._rank_chunks_fts(index, query, max_chunks)
+            else:
+                candidates = self._rank_chunks(index, query)
+            injectables, suppressed_prefilter = self._apply_injection_policy(
+                candidates,
+                query=query,
+                inject_policy=inject_policy,
+                workspace_mode=workspace_mode,
+            )
+            selected, trace, extras = self._select_with_budget(
+                injectables,
+                max_chunks=max_chunks,
+                detail_level=detail_level,
+                expand_chunk_ids=expand_chunk_ids or [],
+            )
+            leaf_trace = self._build_leaf_trace(selected, query, detail_level, expand_chunk_ids or [])
+            trace["leaf_trace"] = leaf_trace
+            suppressed_budget = self._budget_suppressed(trace, extras)
+            suppressed_selected = suppressed_prefilter + suppressed_budget
+            suggested_next_action = self._suggest_lookup_next_action(selected, extras, detail_level)
+            trace["suggested_next_action"] = suggested_next_action
+            trace["selected_injected"] = len(selected)
+            trace["selected_suppressed"] = len(suppressed_selected)
+            if suppressed_selected:
+                trace["suppressed_results"] = suppressed_selected
+            for _, chunk, _ in selected:
+                self._touch_chunk(index, chunk.id)
+            self._save_index(index)
+            lookup_hit = {
+                "matched_chunks": len(selected),
+                "top_chunk_id": selected[0][1].id if selected else None,
+                "top_status": selected[0][2] if selected else None,
             }
+            user_trace = self._build_user_lookup_trace(query, selected, extras, detail_level)
+            debug_trace = trace
+            if output_format == "json":
+                payload = {
+                    "query": query,
+                    "inject_policy": inject_policy,
+                    "workspace_mode": workspace_mode,
+                    "trace": debug_trace,
+                    "user_trace": user_trace,
+                    "debug_trace": debug_trace,
+                    "detail_level": detail_level,
+                    "feedback_level": feedback_level,
+                    "suggested_next_action": suggested_next_action,
+                    "lookup_hit": lookup_hit,
+                    "results": [
+                        {
+                            "id": chunk.id,
+                            "path": chunk.path,
+                            "files": chunk.files,
+                            "dirs": chunk.dirs,
+                            "tags": chunk.tags,
+                            "status": status,
+                            "score": score,
+                            "injectable": True,
+                            "summary": self._chunk_summary(chunk),
+                            "reason": self._chunk_reason(chunk, query, status),
+                            "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
+                            "sections": leaf_trace.get(chunk.id, []),
+                            **(
+                                {"body": self._read_chunk_body(chunk)}
+                                if detail_level >= 3 or chunk.id in (expand_chunk_ids or [])
+                                else {}
+                            ),
+                            **(
+                                {"excerpt": self._chunk_excerpt(chunk)}
+                                if detail_level >= 2 and detail_level < 3 and chunk.id not in (expand_chunk_ids or [])
+                                else {}
+                            ),
+                        }
+                        for score, chunk, status in selected
+                    ],
+                    "more_candidates": extras,
+                    "suppressed_results": suppressed_selected,
+                }
+                if session_id:
+                    self.record_session_event(
+                        session_id,
+                        "lookup",
+                        {
+                            "query": query,
+                            "max_chunks": max_chunks,
+                            "detail_level": detail_level,
+                            "feedback_level": feedback_level,
+                            "result_count": len(selected),
+                            "more_candidates": len(extras),
+                            "suppressed_results": len(suppressed_selected),
+                            "inject_policy": inject_policy,
+                            "workspace_mode": workspace_mode,
+                            "output_format": output_format,
+                        },
+                    )
+                return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            blocks = []
+            if feedback_level != "off":
+                summary_lines = [
+                    "## Summary",
+                    f"- matched_chunks: {lookup_hit['matched_chunks']}",
+                    f"- suggested_next_action: {suggested_next_action}",
+                ]
+                if user_trace.get("reason"):
+                    summary_lines.append(f"- reason: {user_trace['reason']}")
+                blocks.append("\n".join(summary_lines) + "\n")
+            if feedback_level == "verbose" and trace:
+                blocks.append(f"## Trace\n{json.dumps(trace, ensure_ascii=False, indent=2)}\n")
+            for score, chunk, status in selected:
+                reason = self._chunk_reason(chunk, query, status)
+                sections = leaf_trace.get(chunk.id, [])
+                excerpt_part = ""
+                body_part = ""
+                if detail_level >= 2:
+                    rendered = []
+                    for section in sections:
+                        rendered.append(f"### {section['title']}\n{self._render_leaf_excerpt(section)}")
+                    excerpt_part = "\n\n".join(rendered).strip()
+                    if excerpt_part:
+                        excerpt_part += "\n\n"
+                if detail_level >= 3 or chunk.id in (expand_chunk_ids or []):
+                    rendered_body = []
+                    for section in sections:
+                        rendered_body.append(f"### {section['title']}\n{self._render_leaf_body(section)}")
+                    body_part = "\n\n".join(rendered_body).strip()
+                blocks.append(
+                    f"## {chunk.id} [{status}] score={score:.2f}\n"
+                    f"- files: {', '.join(chunk.files)}\n"
+                    f"- tags: {', '.join(chunk.tags)}\n"
+                    f"- accessed: {chunk.access_count}\n\n"
+                    f"- why: {reason}\n"
+                    f"{excerpt_part}"
+                    f"{body_part}\n"
+                )
+            if extras:
+                blocks.append(
+                    "## More candidates\n"
+                    + "\n".join(
+                        f"- {item['id']} [{item['status']}] score={item['score']:.2f} reason={item['reason']}"
+                        for item in extras
+                    )
+                    + "\n"
+                )
+            if suppressed_selected:
+                counts: dict[str, int] = {}
+                for item in suppressed_selected:
+                    counts[item["status"]] = counts.get(item["status"], 0) + 1
+                counts_text = ", ".join(f"{status}={count}" for status, count in sorted(counts.items()))
+                blocks.append(
+                    f"## Suppressed matches\n- {len(suppressed_selected)} matches suppressed under policy `{inject_policy}`: {counts_text}\n"
+                )
             if session_id:
                 self.record_session_event(
                     session_id,
@@ -417,79 +505,9 @@ class ExploreCache:
                         "output_format": output_format,
                     },
                 )
-            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-        blocks = []
-        if feedback_level != "off":
-            summary_lines = [
-                "## Summary",
-                f"- matched_chunks: {lookup_hit['matched_chunks']}",
-                f"- suggested_next_action: {suggested_next_action}",
-            ]
-            if user_trace.get("reason"):
-                summary_lines.append(f"- reason: {user_trace['reason']}")
-            blocks.append("\n".join(summary_lines) + "\n")
-        if feedback_level == "verbose" and trace:
-            blocks.append(f"## Trace\n{json.dumps(trace, ensure_ascii=False, indent=2)}\n")
-        for score, chunk, status in selected:
-            reason = self._chunk_reason(chunk, query, status)
-            sections = leaf_trace.get(chunk.id, [])
-            excerpt_part = ""
-            body_part = ""
-            if detail_level >= 2:
-                rendered = []
-                for section in sections:
-                    rendered.append(f"### {section['title']}\n{self._render_leaf_excerpt(section)}")
-                excerpt_part = "\n\n".join(rendered).strip()
-                if excerpt_part:
-                    excerpt_part += "\n\n"
-            if detail_level >= 3 or chunk.id in (expand_chunk_ids or []):
-                rendered_body = []
-                for section in sections:
-                    rendered_body.append(f"### {section['title']}\n{self._render_leaf_body(section)}")
-                body_part = "\n\n".join(rendered_body).strip()
-            blocks.append(
-                f"## {chunk.id} [{status}] score={score:.2f}\n"
-                f"- files: {', '.join(chunk.files)}\n"
-                f"- tags: {', '.join(chunk.tags)}\n"
-                f"- accessed: {chunk.access_count}\n\n"
-                f"- why: {reason}\n"
-                f"{excerpt_part}"
-                f"{body_part}\n"
-            )
-        if extras:
-            blocks.append(
-                "## More candidates\n"
-                + "\n".join(
-                    f"- {item['id']} [{item['status']}] score={item['score']:.2f} reason={item['reason']}"
-                    for item in extras
-                )
-                + "\n"
-            )
-        if suppressed_selected:
-            counts: dict[str, int] = {}
-            for item in suppressed_selected:
-                counts[item["status"]] = counts.get(item["status"], 0) + 1
-            counts_text = ", ".join(f"{status}={count}" for status, count in sorted(counts.items()))
-            blocks.append(
-                f"## Suppressed matches\n- {len(suppressed_selected)} matches suppressed under policy `{inject_policy}`: {counts_text}\n"
-            )
-        if session_id:
-            self.record_session_event(
-                session_id,
-                "lookup",
-                {
-                    "query": query,
-                    "max_chunks": max_chunks,
-                    "detail_level": detail_level,
-                    "feedback_level": feedback_level,
-                    "result_count": len(selected),
-                    "more_candidates": len(extras),
-                    "suppressed_results": len(suppressed_selected),
-                    "inject_policy": inject_policy,
-                    "workspace_mode": workspace_mode,
-                    "output_format": output_format,
-                },
-            )
+        finally:
+            self._git_dirty_cache = None
+            self._git_changed_cache = None
         return "\n".join(blocks).strip() + "\n"
 
     def status(self, show: str | None = None, list_only: bool = False, rebuild_index: bool = False) -> str:
@@ -516,6 +534,21 @@ class ExploreCache:
             f"dir_index: {len(index.dir_index)}\n"
             f"freshness: {json.dumps(fresh_counts, ensure_ascii=False, sort_keys=True)}\n"
         )
+
+    def _cleanup_old_sessions(self, max_age_seconds: int = 86400) -> int:
+        """Remove session files older than max_age_seconds."""
+        import time as _time
+        cutoff = _time.time() - max_age_seconds
+        removed = 0
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                mtime = session_path.stat().st_mtime
+                if mtime < cutoff:
+                    session_path.unlink()
+                    removed += 1
+            except OSError:
+                pass
+        return removed
 
     def stats(self, output_format: str = "text") -> str:
         index = self._load_index()
@@ -975,10 +1008,10 @@ class ExploreCache:
         for value in [task, summary or "", " ".join(files)]:
             for token in value.lower().replace("/", " ").replace("-", " ").split():
                 token = "".join(ch for ch in token if ch.isalnum())
-                if 3 <= len(token) <= 32:
+                if 3 <= len(token) <= 32 and token not in AUTO_TAG_STOP_WORDS:
                     tokens.add(token)
-        return sorted(tokens)[:8]
-
+        max_tags = min(8, max(3, len(files)))
+        return sorted(tokens)[:max_tags]
     def _generate_summary(self, files: list[str], tags: list[str]) -> str:
         head = ", ".join(files[:3])
         tail = f"tags: {', '.join(tags[:5])}" if tags else "no tags"
@@ -1017,11 +1050,19 @@ class ExploreCache:
         else:
             focus = ", ".join(files[:3]) if files else "no files"
         capture_mode = metadata.get("capture_mode", "session")
+        event_counts = metadata.get("event_counts", {})
+        lookup_hits = event_counts.get("lookup", 0)
+        search_hits = event_counts.get("search", 0)
+        enriched_parts = []
+        if lookup_hits:
+            enriched_parts.append(f"{lookup_hits} prior cache hit{'s' if lookup_hits > 1 else ''}")
+        if search_hits:
+            enriched_parts.append(f"{search_hits} search{'es' if search_hits > 1 else ''}")
+        extra = f" (found {', '.join(enriched_parts)})" if enriched_parts else ""
         return sanitize_summary(
             f"Auto-captured exploration from {source} via {capture_mode}. "
-            f"Coverage: {focus}."
+            f"Coverage: {focus}.{extra}"
         )
-
     def _is_auto_capture_candidate(self, relpath: str) -> bool:
         path = Path(relpath)
         suffix = path.suffix.lower()
@@ -1031,11 +1072,42 @@ class ExploreCache:
             return False
         if parts & AUTO_CAPTURE_IGNORED_PARTS:
             return False
-        if suffix in AUTO_CAPTURE_DOC_EXTENSIONS:
+        if suffix in AUTO_CAPTURE_EXCLUDED_DOC_EXTENSIONS:
             return False
         if suffix:
-            return suffix in AUTO_CAPTURE_CODE_EXTENSIONS
+            return suffix in AUTO_CAPTURE_CODE_EXTENSIONS or suffix in AUTO_CAPTURE_DOC_EXTENSIONS
         return any(token in stem for token in ("dockerfile", "makefile", "justfile"))
+
+    def _count_tokens(self, text: str) -> int:
+        """Rough token estimate: chars / 4, capped per-file at 2000."""
+        return min(len(text) // 4, 2000)
+
+    def _estimate_file_tokens(self, relpath: str) -> int:
+        """Estimate tokens for a file by reading its content or falling back to file size."""
+        try:
+            content = Path(self.project_root, relpath).read_text(encoding="utf-8")
+            return self._count_tokens(content)
+        except (OSError, UnicodeDecodeError):
+            try:
+                size = Path(self.project_root, relpath).stat().st_size
+                return min(size // 4, 2000)
+            except OSError:
+                return 0
+
+    def _classify_file(self, relpath: str) -> str:
+        """Classify a file as 'code', 'doc', or 'other'."""
+        path = Path(relpath)
+        suffix = path.suffix.lower()
+        if suffix in AUTO_CAPTURE_CODE_EXTENSIONS:
+            return "code"
+        if suffix in AUTO_CAPTURE_DOC_EXTENSIONS:
+            return "doc"
+        if suffix:
+            return "other"
+        stem = path.stem.lower()
+        if any(token in stem for token in ("dockerfile", "makefile", "justfile")):
+            return "code"
+        return "other"
 
     def _auto_capture_reason(self, session: SessionRecord, files: list[str]) -> dict[str, Any]:
         event_counts: dict[str, int] = {}
@@ -1043,30 +1115,39 @@ class ExploreCache:
             etype = event.get("type", "event")
             event_counts[etype] = event_counts.get(etype, 0) + 1
         filtered_files = [file for file in files if self._is_auto_capture_candidate(file)]
-        unique_dirs = {path_prefix(file) or "." for file in filtered_files}
-        repeated_focus = len(filtered_files) - len(set(filtered_files))
+        unique_dirs = {Path(f).parent.as_posix().lstrip("./") or "." for f in filtered_files}
+
+        # Count repeated reads from events (session.files is already deduped)
+        read_counts: dict[str, int] = {}
+        for event in session.events:
+            if event.get("type") == "read_file":
+                path = event.get("payload", {}).get("path", "")
+                if path:
+                    read_counts[path] = read_counts.get(path, 0) + 1
+        repeated_focus = sum(1 for count in read_counts.values() if count > 1)
+
         lookup_count = event_counts.get("lookup", 0)
         search_count = event_counts.get("search", 0)
         read_count = event_counts.get("read_file", 0) + event_counts.get("read", 0)
         task_wrapup = event_counts.get("task_end", 0) > 0
+
+        total_tokens = sum(self._estimate_file_tokens(f) for f in filtered_files)
+        doc_count = sum(1 for f in filtered_files if self._classify_file(f) == "doc")
+
         confidence = 0.0
         reasons: list[str] = []
-        phase_scores: dict[str, float] = {
-            "candidate_filter": 0.0,
-            "coverage": 0.0,
-            "intent": 0.0,
-            "revisit": 0.0,
-        }
 
-        if len(filtered_files) >= 3:
+        if total_tokens >= 600:
             confidence += 0.45
-            phase_scores["candidate_filter"] += 0.2
-            phase_scores["coverage"] += 0.25
-            reasons.append("enough_files")
+            reasons.append("enough_tokens")
+        elif total_tokens >= 300:
+            confidence += 0.40
+            reasons.append("moderate_tokens")
+        elif len(filtered_files) >= 3:
+            confidence += 0.30
+            reasons.append("many_files")
         elif len(filtered_files) >= 2:
-            confidence += 0.35
-            phase_scores["candidate_filter"] += 0.15
-            phase_scores["coverage"] += 0.2
+            confidence += 0.20
             reasons.append("two_files")
         else:
             return {
@@ -1075,11 +1156,10 @@ class ExploreCache:
                 "confidence": 0.25,
                 "files": filtered_files,
                 "event_counts": event_counts,
-                "phase_scores": phase_scores,
+                "total_tokens": total_tokens,
             }
         if len(unique_dirs) >= 2:
             confidence += 0.2
-            phase_scores["coverage"] += 0.2
             reasons.append("multi_dir")
         elif repeated_focus <= 0 and read_count <= 1 and not task_wrapup and lookup_count == 0 and search_count == 0:
             return {
@@ -1088,37 +1168,38 @@ class ExploreCache:
                 "confidence": 0.35,
                 "files": filtered_files,
                 "event_counts": event_counts,
-                "phase_scores": phase_scores,
+                "total_tokens": total_tokens,
             }
         if lookup_count > 0:
             confidence += 0.15
-            phase_scores["intent"] += 0.15
             reasons.append("lookup")
         if search_count > 0:
             confidence += 0.1
-            phase_scores["intent"] += 0.1
             reasons.append("search")
         if event_counts.get("note", 0) > 0:
             confidence += 0.05
-            phase_scores["intent"] += 0.05
             reasons.append("note")
         if task_wrapup:
             confidence += 0.15
-            phase_scores["intent"] += 0.15
             reasons.append("task_end")
-        if repeated_focus > 0:
-            confidence += 0.05
-            phase_scores["revisit"] += 0.05
+        if repeated_focus >= 3:
+            confidence += 0.15
+            reasons.append("strong_revisit")
+        elif repeated_focus >= 1:
+            confidence += 0.10
             reasons.append("revisit")
+        if doc_count > 0:
+            confidence += 0.10
+            reasons.append("has_docs")
 
         return {
-            "decision": "write" if confidence >= 0.6 else "skip",
-            "reason": "auto_capture_ready" if confidence >= 0.6 else "low_information",
+            "decision": "write" if confidence >= 0.55 else "skip",
+            "reason": "auto_capture_ready" if confidence >= 0.55 else "low_information",
             "confidence": min(confidence, 0.98),
             "files": filtered_files,
             "event_counts": event_counts,
             "signals": reasons,
-            "phase_scores": phase_scores,
+            "total_tokens": total_tokens,
         }
 
     def _render_body(self, task: str, files: list[str], tags: list[str], summary: str) -> str:
@@ -1584,7 +1665,7 @@ class ExploreCache:
             "confidence": gate.get("confidence"),
             "signals": gate.get("signals", []),
             "event_counts": gate.get("event_counts", {}),
-            "phase_scores": gate.get("phase_scores", {}),
+            "total_tokens": gate.get("total_tokens", 0),
         }
 
     def _safe_read_file(self, relpath: str) -> str:
@@ -1606,14 +1687,14 @@ class ExploreCache:
         return candidates
 
     def _rank_chunks_fts(
-        self, index: IndexData, query: str
+        self, index: IndexData, query: str, max_chunks: int = 3
     ) -> list[tuple[float, ChunkRecord, str]]:
         """Rank chunks using FTS5 BM25 when SQLite is available."""
         if not self.sqlite:
             return self._rank_chunks(index, query)
 
         try:
-            fts_results = self.sqlite.search(query, limit=20)
+            fts_results = self.sqlite.search(query, limit=max(max_chunks * 5, 10))
         except Exception:
             return self._rank_chunks(index, query)
 
@@ -1786,20 +1867,24 @@ class ExploreCache:
             return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": {"files": session.files}, "session_id": session.session_id}
         capture_metadata = dict(session.metadata or {})
         quality_rank = capture_metadata.get("quality_rank")
-        if session.source in {"claude-hook", "hook-derived", "event-derived"}:
-            gate = self._auto_capture_reason(session, files)
-            files = gate.get("files", files)
-            capture_metadata["capture_confidence"] = gate.get("confidence", 0.0)
-            capture_metadata["auto_write_reason"] = gate.get("reason")
-            capture_metadata["event_counts"] = gate.get("event_counts", {})
-            capture_metadata["signals"] = gate.get("signals", [])
-            if session.source in {"claude-hook", "hook-derived"}:
-                capture_metadata.setdefault("capture_mode", "transcript")
-                capture_metadata.setdefault("quality_rank", "hook-derived")
-            elif session.source == "event-derived":
-                capture_metadata.setdefault("capture_mode", "events")
-                capture_metadata.setdefault("quality_rank", "event-derived")
-            if gate.get("decision") != "write":
+        # Unified gate: all paths use _auto_capture_reason
+        gate = self._auto_capture_reason(session, files)
+        files = gate.get("files", files)
+        capture_metadata["capture_confidence"] = gate.get("confidence", 0.0)
+        capture_metadata["auto_write_reason"] = gate.get("reason")
+        capture_metadata["event_counts"] = gate.get("event_counts", {})
+        capture_metadata["signals"] = gate.get("signals", [])
+        if session.source in {"claude-hook", "hook-derived"}:
+            capture_metadata.setdefault("capture_mode", "transcript")
+            capture_metadata.setdefault("quality_rank", "hook-derived")
+        elif session.source == "event-derived":
+            capture_metadata.setdefault("capture_mode", "events")
+            capture_metadata.setdefault("quality_rank", "event-derived")
+        if gate.get("decision") != "write":
+            if session.summary and session.summary.strip():
+                capture_metadata["fallback_reason"] = "summary_override"
+                capture_metadata["original_confidence"] = gate.get("confidence", 0.0)
+            else:
                 session.metadata = capture_metadata
                 self._save_session(session)
                 return {
@@ -1811,12 +1896,13 @@ class ExploreCache:
                     "source": session.source,
                     "metadata": capture_metadata,
                 }
-        elif len(files) < 2 and not session.summary:
-            return {"decision": "skipped", "reason": "low_information", "confidence": 0.6, "evidence": {"files": files, "summary": bool(session.summary)}, "session_id": session.session_id}
         if self._session_has_dirty_overlap(files):
             return {"decision": "skipped", "reason": "dirty_overlap", "confidence": 0.8, "evidence": {"files": files}, "session_id": session.session_id}
         task = session.task
-        tags = sorted(set([tag for tag in session.tags if not is_sensitive_path(tag)] + self._auto_tags(task, files, session.summary or "")))
+        extra_tags = self._auto_tags(task, files, session.summary or "")
+        if capture_metadata.get("fallback_reason") == "summary_override":
+            extra_tags.append("manual-summary")
+        tags = sorted(set([tag for tag in session.tags if not is_sensitive_path(tag)] + extra_tags))
         if session.summary:
             summary = sanitize_summary(session.summary)
         elif session.source in {"claude-hook", "hook-derived", "event-derived"}:
@@ -1885,8 +1971,8 @@ class ExploreCache:
         }
 
     def _session_has_dirty_overlap(self, files: list[str]) -> bool:
-        dirty = uncommitted_changes(str(self.project_root))
-        return any(any_path_matches([path], files, watched_dirs_from_files(files)) for path in dirty)
+        dirty = set(uncommitted_changes(str(self.project_root)))
+        return file_exact_match(dirty, files)
 
     def _save_session(self, session: SessionRecord) -> None:
         path = self.sessions_dir / f"{session.session_id}.json"
@@ -2119,13 +2205,18 @@ class ExploreCache:
         project_root = str(self.project_root)
         if not self.ctx.repo_root:
             return self._mtime_status(chunk)
-        changed = tracked_changes_since(chunk.base_commit, project_root)
-        dirty = uncommitted_changes(project_root)
-        if dirty and any_path_matches(dirty, chunk.files, chunk.dirs):
+        # Use cached git state if available (set by lookup())
+        dirty = getattr(self, "_git_dirty_cache", None)
+        if dirty is None:
+            dirty = uncommitted_changes(project_root)
+        changed = getattr(self, "_git_changed_cache", None)
+        if changed is None:
+            changed = tracked_changes_since(chunk.base_commit, project_root)
+        if dirty and file_exact_match(dirty, chunk.files):
             return "dirty_files"
         if changed and any_path_matches(changed, chunk.files, chunk.dirs):
             return "dirty_dirs"
-        if self.ctx.head_commit and chunk.base_commit and merge_base(chunk.base_commit, self.ctx.head_commit, project_root) != chunk.base_commit:
+        if self.ctx.head_commit and chunk.base_commit and not is_ancestor(chunk.base_commit, self.ctx.head_commit, project_root):
             return "cross_branch"
         if changed or dirty:
             return "warm"

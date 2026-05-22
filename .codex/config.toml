@@ -1,0 +1,10 @@
+personality = "friendly"
+
+[mcp_servers]
+
+[mcp_servers.explore-cache]
+command = "explore-cache-mcp"
+args = ["--project", "."]
+
+[features]
+codex_hooks = true
