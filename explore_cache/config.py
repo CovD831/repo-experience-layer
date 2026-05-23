@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+    tomllib = None
 
 
 # ── Project-level configuration templates ──────────────────────────────
@@ -215,10 +221,10 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
             "",
             "Next steps:",
             "  1. Run `explore-cache config --agent codex --global`",
-            "  2. Restart Codex CLI",
+            "  2. Restart Codex CLI or Codex Desktop",
             "  3. Run `codex mcp list` to verify connection",
-            "  4. Codex Desktop can add a thread heartbeat for silent wrap-up via `explore-workflow` with `auto_end: true`",
-            "  5. Codex CLI remains a 弱自动化 fallback without heartbeat-driven auto-capture",
+            "  4. For Codex/Desktop lifecycle calls, pass explicit `thread_id` and `lifecycle_phase` to `explore-workflow`",
+            "  5. Use `lifecycle_phase=task_start` for new threads and `lifecycle_phase=wrap_up` for silent wrap-up",
         ],
     },
     "codex-desktop": {
@@ -228,10 +234,10 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
             "",
             "Next steps:",
             "  1. Run `explore-cache config --agent codex --global` if MCP is not installed yet",
-            "  2. Create a Codex Desktop thread heartbeat or follow-up that calls `explore-workflow` or `observe_and_maybe_write` with `auto_end: true`",
-            "  3. Reuse the active `session_id` when available; if no session exists, the heartbeat should silently skip",
-            "  4. Treat the heartbeat as a silent wrap-up automation, not a new task planner",
-            "  5. Codex CLI remains the weak-automation fallback path without heartbeat-driven auto-capture",
+            "  2. Call `explore-workflow` with explicit `thread_id` and `lifecycle_phase=task_start` before reading code",
+            "  3. Continue same-thread work with `lifecycle_phase=observe`; the server will reuse the bound `session_id`",
+            "  4. Trigger silent wrap-up with `thread_id` and `lifecycle_phase=wrap_up` instead of relying on hidden metadata",
+            "  5. Treat heartbeat/follow-up as orchestration only; the MCP server owns session reuse and reset",
         ],
     },
     "codex-desktop-automation": {
@@ -320,6 +326,19 @@ def _continue_mcp_entry(variable: str) -> dict:
     }
 
 
+def _codex_mcp_entry(variable: str) -> dict:
+    """Codex config.toml format."""
+    return {
+        "mcp_servers": {
+            "explore-cache": {
+                "type": "stdio",
+                "command": "explore-cache-mcp",
+                "args": ["--project", variable],
+            }
+        }
+    }
+
+
 GLOBAL_AGENT_CONFIGS: dict[str, dict] = {
     "claude-code": {
         "path": lambda: Path.home() / ".claude" / "settings.json",
@@ -371,8 +390,8 @@ GLOBAL_AGENT_CONFIGS: dict[str, dict] = {
         "verify_cmd": "Continue MCP settings",
     },
     "codex": {
-        "path": lambda: Path.home() / ".codex" / "mcp.json",
-        "format": "mcpServers",
+        "path": lambda: Path.home() / ".codex" / "config.toml",
+        "format": "codex.toml",
         "variable": "${workspaceFolder}",
         "restart_hint": "Restart Codex CLI",
         "verify_cmd": "codex mcp list",
@@ -504,6 +523,99 @@ def _write_continue_config(config_path: Path, server_entry: dict) -> tuple[bool,
     return True, ""
 
 
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    raise TypeError(f"Unsupported TOML value: {value!r}")
+
+
+_TOML_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _toml_key(key: str) -> str:
+    if _TOML_BARE_KEY_RE.match(key):
+        return key
+    escaped = key.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _merge_codex_toml(existing: dict[str, Any], server_entry: dict[str, Any]) -> dict[str, Any]:
+    result = dict(existing)
+    mcp_servers = dict(result.get("mcp_servers", {}))
+    for name, cfg in server_entry["mcp_servers"].items():
+        merged_cfg = dict(mcp_servers.get(name, {}))
+        merged_cfg.update(cfg)
+        mcp_servers[name] = merged_cfg
+    result["mcp_servers"] = mcp_servers
+    return result
+
+
+def _render_codex_toml(data: dict[str, Any]) -> str:
+    lines: list[str] = []
+
+    for key, value in data.items():
+        if key == "mcp_servers" or isinstance(value, dict):
+            continue
+        lines.append(f"{key} = {_toml_value(value)}")
+
+    if lines:
+        lines.append("")
+
+    for key, value in data.items():
+        if not isinstance(value, dict):
+            continue
+        if key == "mcp_servers":
+            continue
+        for child_key, child_value in value.items():
+            if not isinstance(child_value, dict):
+                continue
+            lines.append(f"[{_toml_key(key)}.{_toml_key(child_key)}]")
+            for item_key, item_value in child_value.items():
+                if isinstance(item_value, dict):
+                    continue
+                lines.append(f"{item_key} = {_toml_value(item_value)}")
+            lines.append("")
+
+    mcp_servers = data.get("mcp_servers", {})
+    if isinstance(mcp_servers, dict):
+        for server_name, server_cfg in mcp_servers.items():
+            if not isinstance(server_cfg, dict):
+                continue
+            lines.append(f"[mcp_servers.{_toml_key(server_name)}]")
+            for item_key, item_value in server_cfg.items():
+                if isinstance(item_value, dict):
+                    continue
+                lines.append(f"{item_key} = {_toml_value(item_value)}")
+            lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _write_codex_toml(config_path: Path, server_entry: dict) -> tuple[bool, str]:
+    """Write or merge Codex MCP config into config.toml."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing: dict[str, Any] = {}
+    if config_path.exists() and tomllib is not None:
+        try:
+            existing = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+
+    merged = _merge_codex_toml(existing, server_entry)
+    config_path.write_text(_render_codex_toml(merged), encoding="utf-8")
+    return True, ""
+
+
 def generate_global_config(agent: str) -> list[str]:
     """Generate global MCP configuration for the specified agent(s).
 
@@ -530,6 +642,8 @@ def generate_global_config(agent: str) -> list[str]:
             server_entry = _vscode_mcp_entry(variable)
         elif cfg["format"] == "continue":
             server_entry = _continue_mcp_entry(variable)
+        elif cfg["format"] == "codex.toml":
+            server_entry = _codex_mcp_entry(variable)
         else:
             server_entry = _mcp_server_entry(variable)
 
@@ -538,6 +652,8 @@ def generate_global_config(agent: str) -> list[str]:
             success, msg = _write_vscode_settings(config_path, server_entry)
         elif cfg["format"] == "continue":
             success, msg = _write_continue_config(config_path, server_entry)
+        elif cfg["format"] == "codex.toml":
+            success, msg = _write_codex_toml(config_path, server_entry)
         elif cfg["format"] == "mcpServers":
             success, msg = _write_mcp_servers_file(config_path, server_entry)
         else:
@@ -557,8 +673,8 @@ def generate_global_config(agent: str) -> list[str]:
     output_lines.append(f"  2. Verify MCP connection")
     output_lines.append(f"  3. The server works in every project via dynamic workspace variables")
     if agent == "codex":
-        output_lines.append(f"  4. Codex Desktop can add a thread heartbeat for silent wrap-up via `explore-workflow` with `auto_end: true`")
-        output_lines.append(f"  5. Codex CLI remains a 弱自动化 fallback without heartbeat-driven auto-capture")
+        output_lines.append(f"  4. Codex/Desktop should pass explicit `thread_id` and `lifecycle_phase` to `explore-workflow`")
+        output_lines.append(f"  5. Use `lifecycle_phase=task_start` for lookup and `lifecycle_phase=wrap_up` for silent wrap-up")
 
     return output_lines
 

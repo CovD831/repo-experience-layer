@@ -7,17 +7,12 @@
 ## Shared MCP setup
 
 ### Global
-Add to `~/.codex/mcp.json`:
-```json
-{
-  "mcpServers": {
-    "explore-cache": {
-      "command": "explore-cache-mcp",
-      "args": ["--project", "."],
-      "env": {}
-    }
-  }
-}
+Add to `~/.codex/config.toml`:
+```toml
+[mcp_servers.explore-cache]
+type = "stdio"
+command = "explore-cache-mcp"
+args = ["--project", "${workspaceFolder}"]
 ```
 
 ## Verify
@@ -27,23 +22,22 @@ codex mcp list
 
 ## Codex Desktop
 
-Codex Desktop is the preferred Codex target for explore-cache. It can pair the MCP server with a thread heartbeat so the session quietly wraps up with `explore-workflow` and `auto_end: true`.
+Codex Desktop is the preferred Codex target for explore-cache. It should call `explore-workflow` with explicit thread context so the MCP server can manage cross-session lookup, thread reuse, and silent wrap-up.
 
 ### One-step automation path
 
-After MCP is installed, the preferred one-step path is to create a thread heartbeat automation for the current thread. The automation should stay in the same thread, reuse the active `session_id`, and call the heartbeat-safe wrap-up contract instead of inventing a new task flow.
-With thread-scoped lifecycle enabled, Codex Desktop keeps reusing the current thread session without remembering `session_id` manually.
-That same lifecycle also handles stale, wrapped, missing, or corrupt thread bindings automatically. If the current binding can no longer be reused, Desktop should silently clear it and create a fresh session for the same thread instead of getting stuck on the old one.
+After MCP is installed, the preferred one-step path is to create a thread heartbeat automation for the current thread. The automation should stay in the same thread and pass explicit `thread_id` plus a lifecycle phase into `explore-workflow`.
+The MCP server owns the thread binding in `explore-cache/thread_index.json`, reuses the bound `session_id` when possible, and silently resets stale, missing, wrapped, corrupt, or project-mismatched bindings.
 
 Recommended behavior:
 
-1. At task start, call `explore-workflow` with the task or lookup query before reading code.
-2. During work, let the agent accumulate `events`, `files`, and an optional summary.
-3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call the standardized wrap-up flow.
+1. At task start, call `explore-workflow` with `thread_id`, `lifecycle_phase=task_start`, and the task or lookup query before reading code.
+2. During work, call `explore-workflow` with the same `thread_id` and `lifecycle_phase=observe` while accumulating `events`, `files`, and an optional summary.
+3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call `explore-workflow` with the same `thread_id` and `lifecycle_phase=wrap_up`.
 4. If the cache hit or auto-write is useful, show only a subtle one-line value hint with the estimated token savings for this session.
 
 Codex Desktop should treat heartbeat as a silent best-effort orchestration layer. It should not replace agent judgment or force cache writes when evidence is weak.
-Users should not need to maintain `thread_index` manually. Session reuse, stale-binding recovery, and silent wrap-up are all part of the same Desktop lifecycle.
+Users should not need to maintain `thread_index` manually. Desktop only passes `thread_id` and lifecycle phase; the server handles session reuse, stale-binding recovery, and silent wrap-up.
 
 ## Codex CLI
 
@@ -53,7 +47,7 @@ Codex CLI is a 弱自动化 fallback:
 
 - it does not have Claude-style transcript hooks
 - it does not promise Desktop-level silent wrap-up
-- it should rely on `AGENTS.md` guidance to call `explore-workflow` before reading code and again with `auto_end: true` near task wrap-up
+- it should rely on `AGENTS.md` guidance to call `explore-workflow` before reading code and again near task wrap-up
 
 ## Notes
 - Codex Desktop and Codex CLI share the same MCP capabilities.

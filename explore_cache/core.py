@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,7 @@ class ExploreCache:
         self.index_path = self.cache_dir / "index.json"
         self.lock_path = self.cache_dir / ".lock"
         self.sessions_dir = self.cache_dir / "sessions"
+        self.thread_index_path = self.cache_dir / "thread_index.json"
         self.ctx = git_context(str(self.project_root))
         self.relations = RelationStore(self.cache_dir)
         self.sqlite = self._init_sqlite()
@@ -126,6 +128,8 @@ class ExploreCache:
                 updated_at=_now(),
             )
             self._save_index(index)
+        if not self.thread_index_path.exists():
+            atomic_write_json(self.thread_index_path, {"threads": {}, "updated_at": _now()})
         self._ensure_git_exclude()
         index = self._load_index()
         self._sync_sqlite_from_index(index)
@@ -141,7 +145,26 @@ class ExploreCache:
         metadata: dict[str, Any] | None = None,
     ) -> SessionRecord:
         self.init()
-        session = SessionRecord(
+        session = self._create_session_record(
+            task,
+            agent_role=agent_role,
+            parent_session_id=parent_session_id,
+            source=source,
+            metadata=metadata,
+        )
+        self._save_session(session)
+        return session
+
+    def _create_session_record(
+        self,
+        task: str,
+        *,
+        agent_role: str,
+        parent_session_id: str | None,
+        source: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> SessionRecord:
+        return SessionRecord(
             session_id=str(uuid.uuid4()),
             project_root=str(self.project_root),
             task=task,
@@ -153,28 +176,27 @@ class ExploreCache:
             status="active",
             metadata=dict(metadata or {}),
         )
-        self._save_session(session)
-        return session
 
     def record_session_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
-        session = self._load_session(session_id)
-        session.events.append(
-            {
-                "type": event_type,
-                "ts": _now(),
-                "payload": payload,
-            }
-        )
-        observed_files = self._collect_files_from_events([{"type": event_type, "payload": payload}])
-        if observed_files:
-            session.files = sorted(
-                set(
-                    session.files
-                    + filter_sensitive_paths([_normalize_relpath(f) for f in observed_files])
-                )
+        with file_lock(self.lock_path):
+            session = self._load_session(session_id)
+            session.events.append(
+                {
+                    "type": event_type,
+                    "ts": _now(),
+                    "payload": payload,
+                }
             )
-        session.updated_at = _now()
-        self._save_session(session)
+            observed_files = self._collect_files_from_events([{"type": event_type, "payload": payload}])
+            if observed_files:
+                session.files = sorted(
+                    set(
+                        session.files
+                        + filter_sensitive_paths([_normalize_relpath(f) for f in observed_files])
+                    )
+                )
+            session.updated_at = _now()
+            self._save_session_unlocked(session)
 
     def ingest_exploration_events(
         self,
@@ -397,6 +419,7 @@ class ExploreCache:
                             "injectable": True,
                             "summary": self._chunk_summary(chunk),
                             "reason": self._chunk_reason(chunk, query, status),
+                            **self._chunk_dirty_metadata(chunk),
                             "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
                             "sections": leaf_trace.get(chunk.id, []),
                             **(
@@ -448,6 +471,7 @@ class ExploreCache:
             for score, chunk, status in selected:
                 reason = self._chunk_reason(chunk, query, status)
                 sections = leaf_trace.get(chunk.id, [])
+                dirty_lines = self._render_chunk_dirty_lookup_lines(chunk)
                 excerpt_part = ""
                 body_part = ""
                 if detail_level >= 2:
@@ -468,6 +492,7 @@ class ExploreCache:
                     f"- tags: {', '.join(chunk.tags)}\n"
                     f"- accessed: {chunk.access_count}\n\n"
                     f"- why: {reason}\n"
+                    f"{dirty_lines}"
                     f"{excerpt_part}"
                     f"{body_part}\n"
                 )
@@ -829,6 +854,8 @@ class ExploreCache:
         task: str | None = None,
         *,
         session_id: str | None = None,
+        thread_id: str | None = None,
+        lifecycle_phase: str | None = None,
         events: list[dict[str, Any]] | None = None,
         files: list[str] | None = None,
         tags: list[str] | None = None,
@@ -841,7 +868,20 @@ class ExploreCache:
         no_cache: bool = False,
         auto_end: bool = False,
     ) -> dict[str, Any]:
-        session = self._load_session(session_id) if session_id else self.start_session(task or lookup_query or "observe", agent_role=agent_role, parent_session_id=parent_session_id, source=source)
+        binding_info = {"state": "unbound"}
+        phase = lifecycle_phase or ("wrap_up" if auto_end else "observe")
+        if thread_id:
+            session, binding_info = self._resolve_thread_session(
+                thread_id=thread_id,
+                lifecycle_phase=phase,
+                task=task or lookup_query or "observe",
+                session_id_hint=session_id,
+                agent_role=agent_role,
+                parent_session_id=parent_session_id,
+                source=source,
+            )
+        else:
+            session = self._load_session(session_id) if session_id else self.start_session(task or lookup_query or "observe", agent_role=agent_role, parent_session_id=parent_session_id, source=source)
         recorded_events = events or []
         for event in recorded_events:
             event_type = event.get("type") or "event"
@@ -887,12 +927,94 @@ class ExploreCache:
         summary_payload = self._build_session_summary(self._load_session(session.session_id))
         payload = {
             "session_id": session.session_id,
+            "thread_binding": binding_info,
             "lookup_hit": lookup_payload.get("lookup_hit") if lookup_payload else None,
             "write_decision": write_result or session.write_result or None,
             "summary_payload": summary_payload,
             "feedback_level": feedback_level,
         }
         return payload
+
+    def _resolve_thread_session(
+        self,
+        *,
+        thread_id: str,
+        lifecycle_phase: str,
+        task: str,
+        session_id_hint: str | None,
+        agent_role: str,
+        parent_session_id: str | None,
+        source: str,
+    ) -> tuple[SessionRecord, dict[str, Any]]:
+        self.init()
+        with file_lock(self.lock_path):
+            thread_index = self._load_thread_index()
+            existing = thread_index["threads"].get(thread_id)
+            resolved: SessionRecord | None = None
+            state = "created"
+            reset_reason = None
+
+            if existing:
+                try:
+                    if existing.get("project_root") != str(self.project_root):
+                        raise ValueError("project_root_mismatch")
+                    resolved = self._load_session(existing["session_id"])
+                    if lifecycle_phase != "wrap_up" and resolved.status != "active":
+                        raise ValueError("session_not_active")
+                    state = "reused"
+                except (FileNotFoundError, KeyError, ValueError, json.JSONDecodeError):
+                    reset_reason = "invalid_binding"
+                    resolved = None
+
+            if not resolved and session_id_hint:
+                try:
+                    candidate = self._load_session(session_id_hint)
+                    if candidate.project_root == str(self.project_root):
+                        resolved = candidate
+                        state = "reset" if existing else "created"
+                except (FileNotFoundError, json.JSONDecodeError):
+                    resolved = None
+
+            if not resolved:
+                resolved = self._create_session_record(
+                    task,
+                    agent_role=agent_role,
+                    parent_session_id=parent_session_id,
+                    source=source,
+                    metadata={"thread_id": thread_id},
+                )
+                self._save_session_unlocked(resolved)
+                state = "reset" if existing else "created"
+
+            thread_index["threads"][thread_id] = {
+                "session_id": resolved.session_id,
+                "project_root": str(self.project_root),
+                "task": resolved.task,
+                "status": resolved.status,
+                "updated_at": _now(),
+            }
+            self._save_thread_index_unlocked(thread_index)
+            info = {"state": state, "thread_id": thread_id, "session_id": resolved.session_id}
+            if reset_reason:
+                info["reason"] = reset_reason
+            return resolved, info
+
+    def _load_thread_index(self) -> dict[str, Any]:
+        self.init()
+        try:
+            data = load_json(self.thread_index_path)
+        except (FileNotFoundError, json.JSONDecodeError):
+            data = {"threads": {}, "updated_at": _now()}
+        data.setdefault("threads", {})
+        return data
+
+    def _save_thread_index(self, data: dict[str, Any]) -> None:
+        with file_lock(self.lock_path):
+            self._save_thread_index_unlocked(data)
+
+    def _save_thread_index_unlocked(self, data: dict[str, Any]) -> None:
+        data["updated_at"] = _now()
+        atomic_write_json(self.thread_index_path, data)
 
     def verify_effect(self, scenario: str = "full", output_format: str = "json") -> str:
         before_stats = json.loads(self.stats("json"))
@@ -1862,18 +1984,35 @@ class ExploreCache:
     def _auto_write_from_session(self, session: SessionRecord, no_cache: bool = False) -> dict[str, Any]:
         files = filter_sensitive_paths([_normalize_relpath(f) for f in session.files])
         if no_cache:
-            return {"decision": "skipped", "reason": "no_cache", "confidence": 1.0, "evidence": {"no_cache": True}, "session_id": session.session_id}
+            evidence = self._auto_write_evidence(
+                files=files,
+                gate={},
+                dirty_files=[],
+                summary_quality=self._summary_quality(session.summary, files),
+            )
+            evidence["no_cache"] = True
+            return {"decision": "skipped", "reason": "no_cache", "confidence": 1.0, "evidence": evidence, "session_id": session.session_id}
         if not files:
-            return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": {"files": session.files}, "session_id": session.session_id}
+            summary_quality = self._summary_quality(session.summary, [])
+            evidence = self._auto_write_evidence(
+                files=session.files,
+                gate={},
+                dirty_files=[],
+                summary_quality=summary_quality,
+            )
+            return {"decision": "skipped", "reason": "all_files_filtered", "confidence": 1.0, "evidence": evidence, "session_id": session.session_id}
         capture_metadata = dict(session.metadata or {})
         quality_rank = capture_metadata.get("quality_rank")
         # Unified gate: all paths use _auto_capture_reason
         gate = self._auto_capture_reason(session, files)
         files = gate.get("files", files)
+        dirty_files = self._session_dirty_overlap(files)
+        summary_quality = self._summary_quality(session.summary, files)
         capture_metadata["capture_confidence"] = gate.get("confidence", 0.0)
         capture_metadata["auto_write_reason"] = gate.get("reason")
         capture_metadata["event_counts"] = gate.get("event_counts", {})
         capture_metadata["signals"] = gate.get("signals", [])
+        capture_metadata["summary_quality"] = summary_quality
         if session.source in {"claude-hook", "hook-derived"}:
             capture_metadata.setdefault("capture_mode", "transcript")
             capture_metadata.setdefault("quality_rank", "hook-derived")
@@ -1891,13 +2030,37 @@ class ExploreCache:
                     "decision": "skipped",
                     "reason": gate.get("reason", "low_information"),
                     "confidence": gate.get("confidence", 0.5),
-                    "evidence": {"files": files, "summary": bool(session.summary), "signals": gate.get("signals", [])},
+                    "evidence": self._auto_write_evidence(
+                        files=files,
+                        gate=gate,
+                        dirty_files=dirty_files,
+                        summary_quality=summary_quality,
+                    ),
                     "session_id": session.session_id,
                     "source": session.source,
                     "metadata": capture_metadata,
                 }
-        if self._session_has_dirty_overlap(files):
-            return {"decision": "skipped", "reason": "dirty_overlap", "confidence": 0.8, "evidence": {"files": files}, "session_id": session.session_id}
+        if dirty_files:
+            if not summary_quality["ok"]:
+                session.metadata = capture_metadata
+                self._save_session(session)
+                return {
+                    "decision": "skipped",
+                    "reason": "low_quality_summary" if summary_quality["present"] else "dirty_overlap",
+                    "confidence": 0.8,
+                    "evidence": self._auto_write_evidence(
+                        files=files,
+                        gate=gate,
+                        dirty_files=dirty_files,
+                        summary_quality=summary_quality,
+                    ),
+                    "session_id": session.session_id,
+                    "source": session.source,
+                    "metadata": capture_metadata,
+                }
+            capture_metadata["dirty_overlap"] = True
+            capture_metadata["dirty_files"] = dirty_files
+            capture_metadata["dirty_policy"] = "summary_or_high_signal_allowed"
         task = session.task
         extra_tags = self._auto_tags(task, files, session.summary or "")
         if capture_metadata.get("fallback_reason") == "summary_override":
@@ -1955,7 +2118,14 @@ class ExploreCache:
             "decision": "written" if not existing else "updated",
             "reason": "ok",
             "confidence": capture_metadata.get("capture_confidence", 0.95),
-            "evidence": {"files": files, "tags": tags, "session_id": session.session_id},
+            "evidence": self._auto_write_evidence(
+                files=files,
+                gate=gate,
+                dirty_files=dirty_files,
+                summary_quality=summary_quality,
+                tags=tags,
+                session_id=session.session_id,
+            ),
             "id": chunk_id,
             "path": str(chunk_path),
             "tags": tags,
@@ -1971,10 +2141,78 @@ class ExploreCache:
         }
 
     def _session_has_dirty_overlap(self, files: list[str]) -> bool:
+        return bool(self._session_dirty_overlap(files))
+
+    def _session_dirty_overlap(self, files: list[str]) -> list[str]:
         dirty = set(uncommitted_changes(str(self.project_root)))
-        return file_exact_match(dirty, files)
+        return sorted(file for file in files if file_exact_match(dirty, [file]))
+
+    def _chunk_dirty_metadata(self, chunk: ChunkRecord) -> dict[str, Any]:
+        metadata = chunk.metadata or {}
+        if not metadata.get("dirty_overlap"):
+            return {}
+        dirty_files = metadata.get("dirty_files") or []
+        return {"dirty_overlap": True, "dirty_files": dirty_files}
+
+    def _render_chunk_dirty_lookup_lines(self, chunk: ChunkRecord) -> str:
+        dirty = self._chunk_dirty_metadata(chunk)
+        if not dirty:
+            return ""
+        dirty_files = dirty.get("dirty_files") or []
+        files_text = ", ".join(dirty_files) if dirty_files else "unknown"
+        return f"- captured_with_dirty_files: {files_text}\n"
+
+    def _summary_quality(self, summary: str | None, files: list[str]) -> dict[str, Any]:
+        text = (summary or "").strip()
+        normalized = re.sub(r"\s+", " ", text).lower()
+        placeholders = {"", "ok", "done", "summary", "n/a", "na", "none", "todo", "tbd"}
+        signals: list[str] = []
+        if len(text) >= 20:
+            signals.append("length")
+        if any(file and file in text for file in files):
+            signals.append("file_reference")
+        if re.search(r"\b(because|therefore|handles|uses|writes|reads|returns|stores|skips|allows|prevents|config|workflow|session|cache)\b", normalized):
+            signals.append("behavior")
+        ok = normalized not in placeholders and "length" in signals and ("file_reference" in signals or "behavior" in signals)
+        reason = "ok" if ok else ("missing" if not text else "too_vague")
+        return {
+            "present": bool(text),
+            "ok": ok,
+            "length": len(text),
+            "reason": reason,
+            "signals": signals,
+        }
+
+    def _auto_write_evidence(
+        self,
+        *,
+        files: list[str],
+        gate: dict[str, Any],
+        dirty_files: list[str],
+        summary_quality: dict[str, Any],
+        tags: list[str] | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        evidence = {
+            "files": files,
+            "signals": gate.get("signals", []),
+            "event_counts": gate.get("event_counts", {}),
+            "capture_confidence": gate.get("confidence", 0.0),
+            "dirty_overlap": bool(dirty_files),
+            "dirty_files": dirty_files,
+            "summary_quality": summary_quality,
+        }
+        if tags is not None:
+            evidence["tags"] = tags
+        if session_id is not None:
+            evidence["session_id"] = session_id
+        return evidence
 
     def _save_session(self, session: SessionRecord) -> None:
+        with file_lock(self.lock_path):
+            self._save_session_unlocked(session)
+
+    def _save_session_unlocked(self, session: SessionRecord) -> None:
         path = self.sessions_dir / f"{session.session_id}.json"
         atomic_write_json(path, session.to_dict())
 

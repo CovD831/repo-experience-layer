@@ -6,5 +6,8 @@ personality = "friendly"
 command = "explore-cache-mcp"
 args = ["--project", "."]
 
+[mcp_servers.explore-cache.tools.explore-workflow]
+approval_mode = "approve"
+
 [features]
 codex_hooks = true

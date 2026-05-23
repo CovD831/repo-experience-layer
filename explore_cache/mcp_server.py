@@ -314,18 +314,30 @@ class ExploreCacheMCPServer:
                 raise JSONRPCError(JSONRPC_INVALID_PARAMS, "Each event must be an object")
         task = self._optional_str(arguments, "task", None)
         query = self._optional_str(arguments, "query", None)
-        if not task and not query:
-            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "explore-workflow requires 'task' or 'query'")
+        session_id = self._optional_str(arguments, "session_id", None)
+        thread_id = self._optional_str(arguments, "thread_id", None)
+        lifecycle_phase = self._optional_str(arguments, "lifecycle_phase", None)
+        auto_end = self._optional_bool(arguments, "auto_end", False)
+        can_wrap_without_lookup = auto_end and (
+            bool(session_id) or (bool(thread_id) and lifecycle_phase == "wrap_up")
+        )
+        if not task and not query and not can_wrap_without_lookup:
+            raise JSONRPCError(
+                JSONRPC_INVALID_PARAMS,
+                "explore-workflow requires 'task' or 'query' unless wrapping up a session or thread",
+            )
         return self.cache.observe_and_maybe_write(
             task=task,
-            session_id=self._optional_str(arguments, "session_id", None),
+            session_id=session_id,
+            thread_id=thread_id,
+            lifecycle_phase=lifecycle_phase,
             events=events,
             files=self._optional_string_list(arguments, "files"),
             tags=self._optional_string_list(arguments, "tags"),
             summary=self._optional_str(arguments, "summary", None),
             lookup_query=query,
             feedback_level=self._optional_str(arguments, "feedback_level", "quiet"),
-            auto_end=self._optional_bool(arguments, "auto_end", False),
+            auto_end=auto_end,
             no_cache=self._optional_bool(arguments, "no_cache", False),
         )
 
@@ -372,6 +384,8 @@ class ExploreCacheMCPServer:
                         "task": {"type": "string"},
                         "query": {"type": "string"},
                         "session_id": {"type": "string"},
+                        "thread_id": {"type": "string"},
+                        "lifecycle_phase": {"type": "string", "enum": ["task_start", "observe", "wrap_up"]},
                         "events": {"type": "array", "items": {"type": "object"}},
                         "files": {"type": "array", "items": {"type": "string"}},
                         "tags": {"type": "array", "items": {"type": "string"}},
