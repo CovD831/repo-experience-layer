@@ -19,3 +19,6 @@ explore-cache-mcp = "explore_cache.mcp_entry:main"
 [tool.setuptools]
 packages = ["explore_cache"]
 
+[tool.setuptools.package-data]
+explore_cache = ["assets/skills/explore-cache/SKILL.md", "assets/plugins/explore-cache/.codex-plugin/plugin.json", "assets/plugins/explore-cache/.mcp.json", "assets/plugins/explore-cache/skills/explore-cache/SKILL.md"]
+

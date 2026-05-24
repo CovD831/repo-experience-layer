@@ -6,6 +6,8 @@ import os
 import re
 import sys
 from pathlib import Path
+from importlib import resources
+import shutil
 from typing import Any
 
 try:
@@ -13,6 +15,30 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
     tomllib = None
 
+
+
+
+def _asset_text(*parts: str) -> str:
+    """Read bundled text assets used by config generators."""
+    return resources.files("explore_cache").joinpath("assets", *parts).read_text(encoding="utf-8")
+
+
+def _codex_skill_files() -> dict[str, Any]:
+    return {
+        ".codex/skills/explore-cache/SKILL.md": lambda: _asset_text("skills", "explore-cache", "SKILL.md"),
+    }
+
+
+def _write_config_payload(abs_path: Path, config_data: Any) -> None:
+    if isinstance(config_data, str):
+        abs_path.write_text(config_data, encoding="utf-8")
+        if not config_data.endswith("\n"):
+            with abs_path.open("a", encoding="utf-8") as f:
+                f.write("\n")
+        return
+    with open(abs_path, "w", encoding="utf-8") as f:
+        json.dump(config_data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
 
 # ── Project-level configuration templates ──────────────────────────────
 
@@ -215,16 +241,17 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
         "instructions": [],
     },
     "codex": {
-        "files": {},
+        "files": _codex_skill_files(),
         "instructions": [
-            "✅ Codex CLI uses the global config only",
+            "✅ Generated `.codex/skills/explore-cache/SKILL.md` — Codex Skill behavior guide",
+            "✅ Codex CLI/Desktop still uses global MCP config for the server",
             "",
             "Next steps:",
-            "  1. Run `explore-cache config --agent codex --global`",
+            "  1. Run `explore-cache config --agent codex --global` to install the MCP server",
             "  2. Restart Codex CLI or Codex Desktop",
             "  3. Run `codex mcp list` to verify connection",
-            "  4. For Codex/Desktop lifecycle calls, pass explicit `thread_id` and `lifecycle_phase` to `explore-workflow`",
-            "  5. Use `lifecycle_phase=task_start` for new threads and `lifecycle_phase=wrap_up` for silent wrap-up",
+            "  4. The generated Skill guides Codex to prefer `explore-workflow` at task start and wrap-up",
+            "  5. For Desktop lifecycle calls, pass explicit `thread_id` and `lifecycle_phase` when available",
         ],
     },
     "codex-desktop": {
@@ -238,6 +265,16 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
             "  3. Continue same-thread work with `lifecycle_phase=observe`; the server will reuse the bound `session_id`",
             "  4. Trigger silent wrap-up with `thread_id` and `lifecycle_phase=wrap_up` instead of relying on hidden metadata",
             "  5. Treat heartbeat/follow-up as orchestration only; the MCP server owns session reuse and reset",
+        ],
+    },
+    "codex-plugin": {
+        "files": {},
+        "instructions": [
+            "✅ Codex plugin bundle can be generated with `explore-cache config --agent codex-plugin`",
+            "",
+            "Next steps:",
+            "  1. Enable `plugins/explore-cache` in Codex",
+            "  2. Keep global MCP installed with `explore-cache config --agent codex --global`",
         ],
     },
     "codex-desktop-automation": {
@@ -254,6 +291,35 @@ AGENT_CONFIGS: dict[str, dict[str, Any]] = {
         ],
     },
 }
+
+
+
+def _copy_asset_tree(asset_dir: str, destination: Path) -> list[str]:
+    """Copy a bundled asset directory and return written relative paths."""
+    src = resources.files("explore_cache").joinpath("assets", asset_dir)
+    if destination.exists():
+        shutil.rmtree(destination)
+    shutil.copytree(src, destination)
+    return sorted(str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file())
+
+
+def generate_codex_plugin(project_dir: str = ".") -> list[str]:
+    """Generate a repo-local Codex plugin bundle for explore-cache."""
+    project_path = Path(project_dir).resolve()
+    plugin_path = project_path / "plugins" / "explore-cache"
+    files = _copy_asset_tree("plugins/explore-cache", plugin_path)
+    output = [
+        "✅ Generated `plugins/explore-cache` Codex plugin bundle",
+    ]
+    output.extend(f"✅ plugins/explore-cache/{file}" for file in files)
+    output.extend([
+        "",
+        "Next steps:",
+        "  1. Install or enable the repo-local `explore-cache` plugin in Codex",
+        "  2. Keep the MCP server installed with `explore-cache config --agent codex --global`",
+        "  3. The plugin packages the Skill behavior guide plus an MCP config template",
+    ])
+    return output
 
 # ── Global configuration definitions ───────────────────────────────────
 
@@ -679,6 +745,185 @@ def generate_global_config(agent: str) -> list[str]:
     return output_lines
 
 
+
+
+def _status(ok: bool, warning: bool = False) -> str:
+    if ok:
+        return "ok"
+    return "warning" if warning else "missing"
+
+
+def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
+    """Inspect Codex explore-cache integration and adoption signals."""
+    project_path = Path(project_dir).resolve()
+    config_path = Path.home() / ".codex" / "config.toml"
+    config_text = ""
+    if config_path.exists():
+        try:
+            config_text = config_path.read_text(encoding="utf-8")
+        except OSError:
+            config_text = ""
+
+    has_mcp = "[mcp_servers.explore-cache]" in config_text and "explore-cache-mcp" in config_text
+    approval_mentions = [
+        line.strip()
+        for line in config_text.splitlines()
+        if "explore-workflow" in line or "explore_workflow" in line or "approval_mode" in line
+    ]
+    approval_warning = any("approval_mode" in line and "approve" in line for line in approval_mentions)
+
+    skill_path = project_path / ".codex" / "skills" / "explore-cache" / "SKILL.md"
+    plugin_manifest = project_path / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json"
+
+    cache_dir = project_path / "explore-cache"
+    sessions_dir = cache_dir / "sessions"
+    session_files = sorted(sessions_dir.glob("*.json")) if sessions_dir.exists() else []
+    total_sessions = 0
+    active_sessions = 0
+    ended_sessions = 0
+    lookup_events = 0
+    workflow_like_sessions = 0
+    written_sessions = 0
+    skipped_sessions = 0
+    for session_file in session_files:
+        try:
+            payload = json.loads(session_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        total_sessions += 1
+        status = payload.get("status")
+        if status == "active":
+            active_sessions += 1
+        if status == "ended":
+            ended_sessions += 1
+        events = payload.get("events") or []
+        if any((event.get("type") == "lookup") for event in events if isinstance(event, dict)):
+            lookup_events += 1
+        if payload.get("source") in {"auto", "mcp", "event-derived"} and (events or payload.get("files")):
+            workflow_like_sessions += 1
+        write_result = payload.get("write_result") or {}
+        decision = write_result.get("decision")
+        if decision in {"written", "updated"}:
+            written_sessions += 1
+        elif decision == "skipped":
+            skipped_sessions += 1
+
+    wrap_up_rate = round(ended_sessions / total_sessions, 3) if total_sessions else 0.0
+    write_rate = round(written_sessions / ended_sessions, 3) if ended_sessions else 0.0
+    workflow_adoption_rate = round(workflow_like_sessions / total_sessions, 3) if total_sessions else 0.0
+    integration_score = 0
+    integration_score += 25 if has_mcp else 0
+    integration_score += 25 if skill_path.exists() else 0
+    integration_score += 10 if plugin_manifest.exists() else 0
+    integration_score += 15 if not approval_warning else 0
+    integration_score += round(15 * wrap_up_rate) if total_sessions else 0
+    integration_score += round(10 * workflow_adoption_rate) if total_sessions else 0
+    integration_score = min(100, integration_score)
+
+    recommendations: list[str] = []
+    if not has_mcp:
+        recommendations.append("Run `explore-cache config --agent codex --global` to install the MCP server.")
+    if approval_warning:
+        recommendations.append("Remove or relax approval friction for explore-workflow if your Codex client supports trusted MCP calls.")
+    if not skill_path.exists():
+        recommendations.append("Run `explore-cache config --agent codex --project .` to generate the Codex Skill guide.")
+    if not plugin_manifest.exists():
+        recommendations.append("Optionally run `explore-cache config --agent codex-plugin --project .` to create a repo-local plugin bundle.")
+    if total_sessions and ended_sessions < max(1, total_sessions // 3):
+        recommendations.append("Many sessions are not wrapped up; prefer Skill/heartbeat guidance to call explore-workflow with auto_end=true.")
+    if not recommendations:
+        recommendations.append("Codex integration looks ready; monitor explore-workflow calls and cache hit/write rates over time.")
+
+    return {
+        "agent": "codex",
+        "project": str(project_path),
+        "metrics": {
+            "integration_score": integration_score,
+            "wrap_up_rate": wrap_up_rate,
+            "write_rate": write_rate,
+            "workflow_adoption_rate": workflow_adoption_rate,
+        },
+        "checks": {
+            "global_codex_config": {"status": _status(config_path.exists()), "path": str(config_path)},
+            "mcp_server": {"status": _status(has_mcp), "expected": "[mcp_servers.explore-cache] command=explore-cache-mcp"},
+            "approval_friction": {"status": "warning" if approval_warning else "ok", "mentions": approval_mentions},
+            "project_skill": {"status": _status(skill_path.exists()), "path": str(skill_path)},
+            "repo_plugin": {"status": _status(plugin_manifest.exists(), warning=True), "path": str(plugin_manifest)},
+        },
+        "signals": {
+            "sessions": total_sessions,
+            "active_sessions": active_sessions,
+            "ended_sessions": ended_sessions,
+            "lookup_events": lookup_events,
+            "workflow_like_sessions": workflow_like_sessions,
+            "written_sessions": written_sessions,
+            "skipped_sessions": skipped_sessions,
+        },
+        "recommendations": recommendations,
+    }
+
+
+def fix_codex(project_dir: str = ".", *, plugin: bool = False) -> list[str]:
+    """Apply safe project-local Codex fixes without touching global user config."""
+    output = generate_config("codex", project_dir, global_mode=False)
+    if plugin:
+        output.extend([""])
+        output.extend(generate_codex_plugin(project_dir))
+    output.extend(["", "Note: global MCP config is not modified by doctor --fix; run `explore-cache config --agent codex --global` if needed."])
+    return output
+
+
+def install_codex(project_dir: str = ".", *, global_mode: bool = False, plugin: bool = False) -> str:
+    """Install recommended Codex integration and return a human-readable report."""
+    sections: list[str] = ["Explore Cache Codex install"]
+    if global_mode:
+        sections.extend(["", "Global MCP config:"])
+        sections.extend(generate_global_config("codex"))
+    else:
+        sections.extend(["", "Global MCP config:", "- skipped; pass --global to write ~/.codex/config.toml"] )
+
+    sections.extend(["", "Project Skill:"])
+    sections.extend(generate_config("codex", project_dir, global_mode=False))
+
+    if plugin:
+        sections.extend(["", "Repo Plugin:"])
+        sections.extend(generate_codex_plugin(project_dir))
+
+    sections.extend(["", "Doctor report:"])
+    sections.append(format_doctor(doctor_codex(project_dir), "text").rstrip())
+    return "\n".join(sections) + "\n"
+
+
+def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
+    if output_format == "json":
+        return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    metrics = payload.get("metrics", {})
+    lines = [
+        f"Explore Cache doctor ({payload['agent']})",
+        f"Project: {payload['project']}",
+        f"Integration score: {metrics.get('integration_score', 0)}/100",
+        "",
+        "Checks:",
+    ]
+    for name, check in payload["checks"].items():
+        lines.append(f"- {name}: {check['status']}")
+        if check.get("path"):
+            lines.append(f"  path: {check['path']}")
+        if check.get("expected"):
+            lines.append(f"  expected: {check['expected']}")
+        if check.get("mentions"):
+            lines.append(f"  mentions: {', '.join(check['mentions'])}")
+    lines.extend(["", "Metrics:"])
+    for key, value in metrics.items():
+        lines.append(f"- {key}: {value}")
+    lines.extend(["", "Signals:"])
+    for key, value in payload["signals"].items():
+        lines.append(f"- {key}: {value}")
+    lines.extend(["", "Top recommendations:"])
+    for item in payload["recommendations"][:4]:
+        lines.append(f"- {item}")
+    return "\n".join(lines) + "\n"
+
 # ── Project-level config generation ────────────────────────────────────
 
 def generate_config(agent: str, project_dir: str = ".", global_mode: bool = False) -> list[str]:
@@ -688,6 +933,9 @@ def generate_config(agent: str, project_dir: str = ".", global_mode: bool = Fals
     """
     output_lines: list[str] = []
     project_path = Path(project_dir).resolve()
+
+    if agent == "codex-plugin":
+        return generate_codex_plugin(project_dir)
 
     if agent == "all":
         for agent_name in AGENT_CONFIGS:
@@ -727,9 +975,7 @@ def generate_config(agent: str, project_dir: str = ".", global_mode: bool = Fals
             except (json.JSONDecodeError, OSError):
                 pass
 
-        with open(abs_path, "w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        _write_config_payload(abs_path, config_data)
 
         output_lines.append(f"✅ {rel_path}")
 

@@ -135,17 +135,19 @@ explore-cache config --agent cursor         # 创建 .cursor/mcp.json
 | Cline | VS Code globalStorage | `.cline/mcp_config.json` |
 | Roo Code | VS Code globalStorage | `.roo/mcp_config.json` |
 | Continue | `~/.continue/config.json` | — |
-| Codex CLI / Desktop | `~/.codex/config.toml` | 项目级 `.codex/config.toml` 可覆盖或补充 |
+| Codex CLI / Desktop | `~/.codex/config.toml` | 项目级 `.codex/skills/explore-cache/SKILL.md`；可选 `plugins/explore-cache` |
 
 配置后**重启代理**并验证连接（如 Claude Code 用 `claude mcp list`）。
+
+Codex 推荐优先使用 `explore-cache install-codex --project . --global` 一键安装 MCP + Skill；需要分发壳时加 `--plugin`。也可分步运行 `config --agent codex --global`、`config --agent codex --project .`、`config --agent codex-plugin --project .`。可用 `explore-cache doctor --agent codex --project .` 诊断调用率低、approval 摩擦、Skill/Plugin 缺失和 session wrap-up 缺失；`explore_workflow` 是 `explore-workflow` 的兼容别名。
 
 ### Codex 平台矩阵
 
 | 平台 | 自动触发方式 | 自动化程度 |
 |------|-------------|-----------|
 | Claude Code | 原生钩子 | 最自动 |
-| Codex Desktop | 显式 `thread_id` + 生命周期阶段 | 近乎无感 |
-| Codex CLI | 代理引导 MCP 调用 | 弱自动化降级 |
+| Codex Desktop | MCP + Codex Skill + 可选 heartbeat/plugin | 近乎无感 |
+| Codex CLI | MCP + Codex Skill 引导调用 | 中等自动化 |
 
 ## 功能清单
 
@@ -204,7 +206,7 @@ claude mcp list
 | `stats` | 访问模式和 freshness |
 | `invalidate` | 标记块过期或删除 |
 | `observe_and_maybe_write` | 自动管理会话生命周期 |
-| `explore-workflow` | 高层工作流：lookup + 会话跟踪 + 线程绑定 + 可选自动写入 |
+| `explore-workflow` / `explore_workflow` | 高层工作流：lookup + 会话跟踪 + 线程绑定 + 可选自动写入；下划线名是兼容别名 |
 | `conflicts` | 扫描、列出、裁决冲突关系 |
 | `sync` | 导出/导入/同步状态 |
 

@@ -20,6 +20,31 @@ args = ["--project", "${workspaceFolder}"]
 codex mcp list
 ```
 
+
+## Recommended Codex packaging
+
+For Codex, treat the MCP server as the capability layer and the Skill as the behavior layer:
+
+```bash
+# Recommended: install MCP + project Skill in one command
+explore-cache install-codex --project . --global
+
+# Optional: also create a repo-local plugin bundle
+explore-cache install-codex --project . --global --plugin
+
+# Diagnose integration friction later
+explore-cache doctor --agent codex --project .
+```
+
+Why this split:
+
+- **MCP** provides the real operations (`explore-workflow`, lookup, write, session lifecycle).
+- **Skill** teaches Codex when to call `explore-workflow` at task start and wrap-up.
+- **Plugin** is a distribution shell for Codex; it is useful for packaging, but the Skill is what most directly improves call consistency.
+- `explore_workflow` is a compatibility alias for clients or telemetry tools that prefer underscore names.
+
+If `doctor` reports approval friction for `explore-workflow`, consider relaxing that setting in trusted workspaces so passive caching is not skipped due to confirmation overhead.
+
 ## Codex Desktop
 
 Codex Desktop is the preferred Codex target for explore-cache. It should call `explore-workflow` with explicit thread context so the MCP server can manage cross-session lookup, thread reuse, and silent wrap-up.

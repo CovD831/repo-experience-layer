@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .core import ExploreCache
 from .mcp_server import ExploreCacheMCPServer
-from .config import generate_config
+from .config import fix_codex, generate_config, doctor_codex, format_doctor, install_codex
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,10 +116,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", default="event-derived")
     p.add_argument("--task", default="debug auto capture")
 
+    p = sub.add_parser("doctor")
+    p.add_argument("--agent", default="codex", choices=["codex"])
+    p.add_argument("--project", default=".")
+    p.add_argument("--format", choices=["text", "json"], default="text")
+    p.add_argument("--fix", action="store_true")
+    p.add_argument("--plugin", action="store_true")
+
+    p = sub.add_parser("install-codex")
+    p.add_argument("--project", default=".")
+    p.add_argument("--global", action="store_true", dest="global_")
+    p.add_argument("--plugin", action="store_true")
+
     p = sub.add_parser("config")
     p.add_argument("--agent", required=True,
                    choices=["claude-code", "cursor", "windsurf", "copilot",
-                            "cline", "roo", "continue", "codex", "codex-desktop", "codex-desktop-automation", "all"])
+                            "cline", "roo", "continue", "codex", "codex-desktop", "codex-plugin", "codex-desktop-automation", "all"])
     p.add_argument("--project", default=".")
     p.add_argument("--global", action="store_true", dest="global_",
                    help="Write global MCP config for all supported agents")
@@ -170,6 +182,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(tools_manifest(), indent=2, ensure_ascii=False))
         return 0
 
+    if args.command == "doctor":
+        if args.agent == "codex":
+            if args.fix:
+                sys.stdout.write("\n".join(fix_codex(args.project, plugin=args.plugin)) + "\n")
+            sys.stdout.write(format_doctor(doctor_codex(args.project), args.format))
+            return 0
+    if args.command == "install-codex":
+        sys.stdout.write(install_codex(args.project, global_mode=args.global_, plugin=args.plugin))
+        return 0
     cache = ExploreCache(args.project)
     if args.command == "setup":
         output = generate_config(args.agent, args.project, global_mode=args.global_)
@@ -341,9 +362,26 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def tools_manifest() -> dict:
+    workflow_input = {
+        "task": "string",
+        "query": "string",
+        "session_id": "string",
+        "thread_id": "string",
+        "lifecycle_phase": "task_start|observe|wrap_up",
+        "events": "json[]",
+        "files": "string[]",
+        "tags": "string[]",
+        "summary": "string",
+        "feedback_level": "quiet|verbose|off",
+        "auto_end": "boolean",
+        "no_cache": "boolean",
+    }
     return {
         "tools": [
             {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive"}},
+            {"name": "explore-workflow", "description": "Canonical high-level workflow entrypoint", "input": workflow_input},
+            {"name": "explore_workflow", "description": "Compatibility alias for explore-workflow", "input": workflow_input},
+            {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean"}},
             {"name": "session-summary", "input": {"session_id": "string"}},
             {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "auto_end": "boolean"}},
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},

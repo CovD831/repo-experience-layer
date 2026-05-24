@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "explore-cache": {
+      "command": "explore-cache-mcp",
+      "args": ["--project", "${workspaceFolder}"],
+      "env": {},
+      "disabled": false,
+      "autoApprove": ["explore-workflow", "lookup", "status", "session-summary"]
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "explore-cache",
+  "version": "0.1.0",
+  "description": "Codex skill and MCP configuration for passive code exploration memory.",
+  "author": {
+    "name": "Explore Cache"
+  },
+  "license": "MIT",
+  "keywords": ["codex", "mcp", "cache", "code-memory"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Explore Cache",
+    "shortDescription": "Passive memory for code exploration",
+    "longDescription": "Guides Codex to use the explore-cache MCP server at task start and wrap-up so reusable repository understanding is cached across sessions.",
+    "developerName": "Explore Cache",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "Use explore-cache while working in this repo.",
+      "Check prior exploration before reading code.",
+      "Cache reusable findings before wrapping up."
+    ]
+  }
+}

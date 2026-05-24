@@ -56,6 +56,7 @@ class ExploreCacheMCPServer:
             "session-show": self._tool_session_show,
             "observe_and_maybe_write": self._tool_observe_and_maybe_write,
             "explore-workflow": self._tool_explore_workflow,
+            "explore_workflow": self._tool_explore_workflow,
         }
         self._tool_schemas = self._build_tool_schemas()
         self._prompt_templates = self._build_prompt_templates()
@@ -341,7 +342,45 @@ class ExploreCacheMCPServer:
             no_cache=self._optional_bool(arguments, "no_cache", False),
         )
 
+    def _explore_workflow_schema(self, name: str, description: str) -> dict[str, Any]:
+        return {
+            "name": name,
+            "description": description,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string"},
+                    "query": {"type": "string"},
+                    "session_id": {"type": "string"},
+                    "thread_id": {"type": "string"},
+                    "lifecycle_phase": {"type": "string", "enum": ["task_start", "observe", "wrap_up"]},
+                    "events": {"type": "array", "items": {"type": "object"}},
+                    "files": {"type": "array", "items": {"type": "string"}},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "summary": {"type": "string"},
+                    "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
+                    "auto_end": {"type": "boolean"},
+                    "no_cache": {"type": "boolean"},
+                },
+            },
+        }
+
     def _build_tool_schemas(self) -> list[dict[str, Any]]:
+        canonical_workflow_description = (
+            "Primary entry point for code exploration. Call this BEFORE starting any code task — "
+            "it automatically starts a session, looks up prior exploration in the cache, records "
+            "events from your work, and writes back findings when the session ends.\n\n"
+            "Usage: Call with task='<what you are doing>' and query='<search keywords for cache>'. "
+            "The workflow handles session lifecycle (start → lookup → observe → auto-write → end) "
+            "in a single call. Set auto_end=true to auto-close the session after recording events.\n\n"
+            "Canonical name: explore-workflow. This is the preferred tool — use it instead of "
+            "calling lookup/write/session-* individually."
+        )
+        alias_workflow_description = (
+            "Compatibility alias for `explore-workflow` for clients or telemetry systems that prefer "
+            "underscore tool names. Behavior and input schema are identical; prefer the canonical "
+            "`explore-workflow` name when both are available."
+        )
         return [
             {
                 "name": "lookup",
@@ -367,35 +406,8 @@ class ExploreCacheMCPServer:
                     },
                 },
             },
-            {
-                "name": "explore-workflow",
-                "description": (
-                    "Primary entry point for code exploration. Call this BEFORE starting any code task — "
-                    "it automatically starts a session, looks up prior exploration in the cache, records "
-                    "events from your work, and writes back findings when the session ends.\n\n"
-                    "Usage: Call with task='<what you are doing>' and query='<search keywords for cache>'. "
-                    "The workflow handles session lifecycle (start → lookup → observe → auto-write → end) "
-                    "in a single call. Set auto_end=true to auto-close the session after recording events.\n\n"
-                    "This is the preferred tool — use it instead of calling lookup/write/session-* individually."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "task": {"type": "string"},
-                        "query": {"type": "string"},
-                        "session_id": {"type": "string"},
-                        "thread_id": {"type": "string"},
-                        "lifecycle_phase": {"type": "string", "enum": ["task_start", "observe", "wrap_up"]},
-                        "events": {"type": "array", "items": {"type": "object"}},
-                        "files": {"type": "array", "items": {"type": "string"}},
-                        "tags": {"type": "array", "items": {"type": "string"}},
-                        "summary": {"type": "string"},
-                        "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
-                        "auto_end": {"type": "boolean"},
-                        "no_cache": {"type": "boolean"},
-                    },
-                },
-            },
+            self._explore_workflow_schema("explore-workflow", canonical_workflow_description),
+            self._explore_workflow_schema("explore_workflow", alias_workflow_description),
             {
                 "name": "write",
                 "description": (

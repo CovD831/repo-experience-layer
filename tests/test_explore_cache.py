@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from explore_cache.core import ExploreCache
-from explore_cache.config import generate_config, generate_global_config
+from explore_cache.config import doctor_codex, fix_codex, format_doctor, generate_config, generate_global_config, install_codex
 from explore_cache.git_utils import uncommitted_changes
 from explore_cache.deepseek import DeepSeekClient
 from explore_cache.mcp_server import ExploreCacheMCPServer
@@ -553,6 +553,20 @@ class ExploreCacheTests(unittest.TestCase):
             ).stdout)
             self.assertEqual(summary["session_id"], session["session_id"])
 
+
+    def test_cli_tools_manifest_includes_workflow_alias_and_doctor(self):
+        from explore_cache.cli import tools_manifest
+
+        manifest = tools_manifest()
+        tools = {tool["name"]: tool for tool in manifest["tools"]}
+        self.assertIn("explore-workflow", tools)
+        self.assertIn("explore_workflow", tools)
+        self.assertIn("doctor", tools)
+        required = {"task", "query", "session_id", "thread_id", "lifecycle_phase", "files", "summary", "auto_end"}
+        self.assertTrue(required.issubset(tools["explore-workflow"]["input"]))
+        self.assertEqual(tools["explore-workflow"]["input"], tools["explore_workflow"]["input"])
+        self.assertEqual(tools["doctor"]["input"]["agent"], "codex")
+
     def test_mcp_server_tools_list_and_call(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -573,6 +587,7 @@ class ExploreCacheTests(unittest.TestCase):
             tool_names = [tool["name"] for tool in listed["result"]["tools"]]
             self.assertIn("lookup", tool_names)
             self.assertIn("explore-workflow", tool_names)
+            self.assertIn("explore_workflow", tool_names)
             called = server._handle(
                 {
                     "jsonrpc": "2.0",
@@ -761,9 +776,14 @@ class ExploreCacheTests(unittest.TestCase):
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
             workflow_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore-workflow")
+            alias_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore_workflow")
             props = workflow_schema["inputSchema"]["properties"]
+            alias_props = alias_schema["inputSchema"]["properties"]
             self.assertIn("thread_id", props)
             self.assertIn("lifecycle_phase", props)
+            self.assertEqual(props, alias_props)
+            self.assertIn("Canonical name", workflow_schema["description"])
+            self.assertIn("Compatibility alias", alias_schema["description"])
 
             called = server._handle(
                 {
@@ -784,6 +804,26 @@ class ExploreCacheTests(unittest.TestCase):
             payload = json.loads(called["result"]["content"][0]["text"])
             self.assertEqual(payload["thread_binding"]["state"], "created")
             self.assertIn("session_id", payload)
+
+            alias_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 3,
+                    "params": {
+                        "name": "explore_workflow",
+                        "arguments": {
+                            "task": "mcp alias flow",
+                            "query": "mcp",
+                            "thread_id": "thread-alias",
+                            "lifecycle_phase": "task_start",
+                        },
+                    },
+                }
+            )
+            alias_payload = json.loads(alias_called["result"]["content"][0]["text"])
+            self.assertEqual(alias_payload["thread_binding"]["state"], "created")
+            self.assertIn("session_id", alias_payload)
 
     def test_codex_config_instructions_document_explicit_thread_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -865,7 +905,7 @@ class ExploreCacheTests(unittest.TestCase):
                     "method": "tools/call",
                     "id": 6,
                     "params": {
-                        "name": "explore-workflow",
+                        "name": "explore_workflow",
                         "arguments": {"session_id": session.session_id, "auto_end": True},
                     },
                 }
@@ -967,6 +1007,122 @@ class ExploreCacheTests(unittest.TestCase):
                 global_lines = generate_global_config("codex")
                 self.assertTrue(any("Verify MCP connection" in line for line in global_lines))
                 self.assertTrue(any(str(config_path) in line or "~/.codex/config.toml" in line for line in global_lines))
+
+    def test_codex_skill_asset_contains_tightened_rules_and_alias(self):
+        skill_text = Path("explore_cache/assets/skills/explore-cache/SKILL.md").read_text(encoding="utf-8")
+        plugin_skill_text = Path("explore_cache/assets/plugins/explore-cache/skills/explore-cache/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("call the `explore-workflow` MCP tool first", skill_text)
+        self.assertIn("read 2+ meaningful files", skill_text)
+        self.assertIn("silently continue", skill_text)
+        self.assertIn("explore_workflow", skill_text)
+        self.assertEqual(skill_text, plugin_skill_text)
+
+    def test_codex_docs_mention_install_codex_and_workflow_alias(self):
+        readme = Path("README.md").read_text(encoding="utf-8")
+        codex_doc = Path("docs/install-codex.md").read_text(encoding="utf-8")
+        self.assertIn("install-codex", readme)
+        self.assertIn("explore_workflow", readme)
+        self.assertIn("install-codex", codex_doc)
+        self.assertIn("compatibility alias", codex_doc)
+
+    def test_codex_config_generation_writes_skill(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            lines = generate_config("codex", str(project), global_mode=False)
+            skill_path = project / ".codex" / "skills" / "explore-cache" / "SKILL.md"
+            self.assertTrue(skill_path.exists())
+            skill_text = skill_path.read_text(encoding="utf-8")
+            self.assertIn("name: explore-cache", skill_text)
+            self.assertIn("explore_workflow", skill_text)
+            self.assertTrue(any("SKILL.md" in line for line in lines))
+
+    def test_codex_plugin_generation(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            lines = generate_config("codex-plugin", str(project), global_mode=False)
+            plugin_path = project / "plugins" / "explore-cache"
+            manifest_path = plugin_path / ".codex-plugin" / "plugin.json"
+            skill_path = plugin_path / "skills" / "explore-cache" / "SKILL.md"
+            mcp_path = plugin_path / ".mcp.json"
+            self.assertTrue(manifest_path.exists())
+            self.assertTrue(skill_path.exists())
+            self.assertTrue(mcp_path.exists())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["name"], "explore-cache")
+            self.assertEqual(manifest["skills"], "./skills/")
+            self.assertEqual(manifest["mcpServers"], "./.mcp.json")
+            self.assertTrue(any("Codex plugin bundle" in line for line in lines))
+
+    def test_codex_doctor_fix_generates_project_skill(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            lines = fix_codex(str(project), plugin=False)
+            skill_path = project / ".codex" / "skills" / "explore-cache" / "SKILL.md"
+            self.assertTrue(skill_path.exists())
+            self.assertFalse((project / "plugins" / "explore-cache").exists())
+            self.assertTrue(any("global MCP config is not modified" in line for line in lines))
+
+    def test_codex_doctor_fix_with_plugin_generates_plugin(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            fix_codex(str(project), plugin=True)
+            self.assertTrue((project / ".codex" / "skills" / "explore-cache" / "SKILL.md").exists())
+            self.assertTrue((project / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json").exists())
+
+    def test_install_codex_plugin_generates_skill_plugin_and_report(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            output = install_codex(str(project), global_mode=False, plugin=True)
+            self.assertTrue((project / ".codex" / "skills" / "explore-cache" / "SKILL.md").exists())
+            self.assertTrue((project / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json").exists())
+            self.assertIn("Doctor report", output)
+            self.assertIn("skipped; pass --global", output)
+
+    def test_install_codex_global_writes_codex_config(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            with patch("pathlib.Path.home", return_value=home):
+                output = install_codex(str(project), global_mode=True, plugin=False)
+            config_path = home / ".codex" / "config.toml"
+            self.assertTrue(config_path.exists())
+            self.assertIn("explore-cache-mcp", config_path.read_text(encoding="utf-8"))
+            self.assertIn("Global MCP config", output)
+
+    def test_codex_doctor_reports_skill_plugin_and_approval(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            config_dir = home / ".codex"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "config.toml").write_text(
+                '\n'.join([
+                    '[mcp_servers.explore-cache]',
+                    'command = "explore-cache-mcp"',
+                    'args = ["--project", "${workspaceFolder}"]',
+                    '',
+                    '[mcp_servers.explore-cache.tools.explore-workflow]',
+                    'approval_mode = "approve"',
+                ]),
+                encoding="utf-8",
+            )
+            generate_config("codex", str(project), global_mode=False)
+
+            with patch("pathlib.Path.home", return_value=home):
+                payload = doctor_codex(str(project))
+
+            self.assertEqual(payload["checks"]["mcp_server"]["status"], "ok")
+            self.assertEqual(payload["checks"]["approval_friction"]["status"], "warning")
+            self.assertEqual(payload["checks"]["project_skill"]["status"], "ok")
+            self.assertEqual(payload["checks"]["repo_plugin"]["status"], "warning")
+            self.assertIn("metrics", payload)
+            self.assertIn("integration_score", payload["metrics"])
+            self.assertIn("wrap_up_rate", payload["metrics"])
+            self.assertIn("write_rate", payload["metrics"])
+            self.assertIn("workflow_adoption_rate", payload["metrics"])
+            rendered = format_doctor(payload, "text")
+            self.assertIn("Integration score", rendered)
+            self.assertIn("approval_friction", rendered)
 
     def test_codex_config_generation_preserves_numeric_settings(self):
         with tempfile.TemporaryDirectory() as tmp_home:
