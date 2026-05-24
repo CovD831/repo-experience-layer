@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .core import ExploreCache
 from .mcp_server import ExploreCacheMCPServer
-from .config import fix_codex, generate_config, doctor_codex, format_doctor, install_codex
+from .config import codex_heartbeat_template, fix_codex, generate_config, doctor_codex, format_doctor, install_codex
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -122,11 +122,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["text", "json"], default="text")
     p.add_argument("--fix", action="store_true")
     p.add_argument("--plugin", action="store_true")
+    p.add_argument("--marketplace", action="store_true")
+    p.add_argument("--heartbeat-template", action="store_true")
 
     p = sub.add_parser("install-codex")
     p.add_argument("--project", default=".")
     p.add_argument("--global", action="store_true", dest="global_")
     p.add_argument("--plugin", action="store_true")
+    p.add_argument("--marketplace", action="store_true")
+    p.add_argument("--heartbeat-template", action="store_true")
+
+    p = sub.add_parser("codex-heartbeat-template")
+    p.add_argument("--project", default=".")
+    p.add_argument("--format", choices=["text", "json"], default="text")
 
     p = sub.add_parser("config")
     p.add_argument("--agent", required=True,
@@ -135,6 +143,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=".")
     p.add_argument("--global", action="store_true", dest="global_",
                    help="Write global MCP config for all supported agents")
+    p.add_argument("--marketplace", action="store_true",
+                   help="For --agent codex-plugin, also write repo-local marketplace.json")
 
     p = sub.add_parser("verify")
     p.add_argument("--project", default=".")
@@ -185,11 +195,32 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         if args.agent == "codex":
             if args.fix:
-                sys.stdout.write("\n".join(fix_codex(args.project, plugin=args.plugin)) + "\n")
+                sys.stdout.write(
+                    "\n".join(
+                        fix_codex(
+                            args.project,
+                            plugin=args.plugin,
+                            marketplace=args.marketplace,
+                            heartbeat_template=args.heartbeat_template,
+                        )
+                    )
+                    + "\n"
+                )
             sys.stdout.write(format_doctor(doctor_codex(args.project), args.format))
             return 0
     if args.command == "install-codex":
-        sys.stdout.write(install_codex(args.project, global_mode=args.global_, plugin=args.plugin))
+        sys.stdout.write(
+            install_codex(
+                args.project,
+                global_mode=args.global_,
+                plugin=args.plugin,
+                marketplace=args.marketplace,
+                heartbeat_template=args.heartbeat_template,
+            )
+        )
+        return 0
+    if args.command == "codex-heartbeat-template":
+        sys.stdout.write(codex_heartbeat_template(args.project, args.format))
         return 0
     cache = ExploreCache(args.project)
     if args.command == "setup":
@@ -197,7 +228,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(output))
         return 0
     if args.command == "config":
-        output = generate_config(args.agent, args.project, global_mode=getattr(args, "global_", False))
+        output = generate_config(
+            args.agent,
+            args.project,
+            global_mode=getattr(args, "global_", False),
+            marketplace=getattr(args, "marketplace", False),
+        )
         print("\n".join(output))
         return 0
     if args.command == "init":
@@ -381,7 +417,8 @@ def tools_manifest() -> dict:
             {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive"}},
             {"name": "explore-workflow", "description": "Canonical high-level workflow entrypoint", "input": workflow_input},
             {"name": "explore_workflow", "description": "Compatibility alias for explore-workflow", "input": workflow_input},
-            {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean"}},
+            {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean", "marketplace": "boolean", "heartbeat_template": "boolean"}},
+            {"name": "codex-heartbeat-template", "description": "Render Codex Desktop heartbeat template", "input": {"project": "string", "format": "text|json"}},
             {"name": "session-summary", "input": {"session_id": "string"}},
             {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "auto_end": "boolean"}},
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},

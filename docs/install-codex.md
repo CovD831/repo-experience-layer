@@ -26,11 +26,11 @@ codex mcp list
 For Codex, treat the MCP server as the capability layer and the Skill as the behavior layer:
 
 ```bash
-# Recommended: install MCP + project Skill in one command
-explore-cache install-codex --project . --global
+# Recommended: install MCP + project Skill in one command, plus discovery and wrap-up helpers
+explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template
 
-# Optional: also create a repo-local plugin bundle
-explore-cache install-codex --project . --global --plugin
+# Optional: create only a repo-local plugin bundle and marketplace entry
+explore-cache config --agent codex-plugin --project . --marketplace
 
 # Diagnose integration friction later
 explore-cache doctor --agent codex --project .
@@ -41,6 +41,8 @@ Why this split:
 - **MCP** provides the real operations (`explore-workflow`, lookup, write, session lifecycle).
 - **Skill** teaches Codex when to call `explore-workflow` at task start and wrap-up.
 - **Plugin** is a distribution shell for Codex; it is useful for packaging, but the Skill is what most directly improves call consistency.
+- **Marketplace** improves Codex UI discoverability for the repo-local plugin.
+- **Heartbeat template** helps Codex Desktop remember wrap-up, but it does not create an app automation by itself.
 - `explore_workflow` is a compatibility alias for clients or telemetry tools that prefer underscore names.
 
 If `doctor` reports approval friction for `explore-workflow`, consider relaxing that setting in trusted workspaces so passive caching is not skipped due to confirmation overhead.

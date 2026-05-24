@@ -303,7 +303,106 @@ def _copy_asset_tree(asset_dir: str, destination: Path) -> list[str]:
     return sorted(str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file())
 
 
-def generate_codex_plugin(project_dir: str = ".") -> list[str]:
+def _codex_marketplace_entry() -> dict[str, Any]:
+    return {
+        "name": "explore-cache",
+        "source": {
+            "source": "local",
+            "path": "./plugins/explore-cache",
+        },
+        "policy": {
+            "installation": "AVAILABLE",
+            "authentication": "ON_INSTALL",
+        },
+        "category": "Productivity",
+    }
+
+
+def generate_codex_marketplace(project_dir: str = ".") -> list[str]:
+    """Generate or update a repo-local Codex marketplace entry."""
+    project_path = Path(project_dir).resolve()
+    marketplace_path = project_path / ".agents" / "plugins" / "marketplace.json"
+    marketplace_path.parent.mkdir(parents=True, exist_ok=True)
+
+    payload: dict[str, Any] = {
+        "name": "explore-cache-local",
+        "interface": {"displayName": "Explore Cache Local"},
+        "plugins": [],
+    }
+    if marketplace_path.exists():
+        try:
+            existing = json.loads(marketplace_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                payload.update(existing)
+        except (OSError, json.JSONDecodeError):
+            pass
+    payload.setdefault("name", "explore-cache-local")
+    payload.setdefault("interface", {"displayName": "Explore Cache Local"})
+    if not isinstance(payload.get("plugins"), list):
+        payload["plugins"] = []
+
+    entry = _codex_marketplace_entry()
+    replaced = False
+    for index, item in enumerate(payload["plugins"]):
+        if isinstance(item, dict) and item.get("name") == entry["name"]:
+            payload["plugins"][index] = entry
+            replaced = True
+            break
+    if not replaced:
+        payload["plugins"].append(entry)
+
+    marketplace_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    action = "Updated" if replaced else "Generated"
+    return [
+        f"✅ {action} `.agents/plugins/marketplace.json`",
+        "✅ Added repo-local `explore-cache` marketplace entry",
+    ]
+
+
+def codex_heartbeat_template(project_dir: str = ".", output_format: str = "text") -> str:
+    """Return a Codex Desktop heartbeat template without creating an automation."""
+    project_path = Path(project_dir).resolve()
+    payload = {
+        "name": "Explore Cache silent wrap-up",
+        "frequency": "Every 30 minutes while the thread is active",
+        "project": str(project_path),
+        "prompt": (
+            "Silently wrap up explore-cache for this Codex thread. If the explore-cache MCP tool is available, "
+            "call `explore_workflow` (or canonical `explore-workflow`) with `lifecycle_phase=wrap_up` and "
+            "`auto_end=true` for the current thread. Preserve thread context, do not create user-facing output "
+            "unless a useful cache hit or write needs a brief note, and continue quietly if the tool is unavailable."
+        ),
+        "note": "Template only; this does not create a Codex app automation.",
+    }
+    if output_format == "json":
+        return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    return "\n".join(
+        [
+            "# Explore Cache Codex Heartbeat Template",
+            "",
+            f"Name: {payload['name']}",
+            f"Frequency: {payload['frequency']}",
+            "",
+            "Prompt:",
+            payload["prompt"],
+            "",
+            payload["note"],
+        ]
+    ) + "\n"
+
+
+def generate_codex_heartbeat_template(project_dir: str = ".") -> list[str]:
+    project_path = Path(project_dir).resolve()
+    heartbeat_path = project_path / ".codex" / "explore-cache-heartbeat.md"
+    heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat_path.write_text(codex_heartbeat_template(project_dir, "text"), encoding="utf-8")
+    return [
+        "✅ Generated `.codex/explore-cache-heartbeat.md`",
+        "✅ Heartbeat template only; no Codex app automation was created",
+    ]
+
+
+def generate_codex_plugin(project_dir: str = ".", *, marketplace: bool = False) -> list[str]:
     """Generate a repo-local Codex plugin bundle for explore-cache."""
     project_path = Path(project_dir).resolve()
     plugin_path = project_path / "plugins" / "explore-cache"
@@ -319,6 +418,9 @@ def generate_codex_plugin(project_dir: str = ".") -> list[str]:
         "  2. Keep the MCP server installed with `explore-cache config --agent codex --global`",
         "  3. The plugin packages the Skill behavior guide plus an MCP config template",
     ])
+    if marketplace:
+        output.extend([""])
+        output.extend(generate_codex_marketplace(project_dir))
     return output
 
 # ── Global configuration definitions ───────────────────────────────────
@@ -753,6 +855,24 @@ def _status(ok: bool, warning: bool = False) -> str:
     return "warning" if warning else "missing"
 
 
+def _codex_approval_locations(paths: list[Path]) -> list[dict[str, Any]]:
+    locations: list[dict[str, Any]] = []
+    for path in paths:
+        if not path.exists():
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for index, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if "explore-workflow" in stripped or "explore_workflow" in stripped or (
+                "approval_mode" in stripped and "approve" in stripped
+            ):
+                locations.append({"path": str(path), "line": index, "text": stripped})
+    return locations
+
+
 def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     """Inspect Codex explore-cache integration and adoption signals."""
     project_path = Path(project_dir).resolve()
@@ -765,15 +885,15 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             config_text = ""
 
     has_mcp = "[mcp_servers.explore-cache]" in config_text and "explore-cache-mcp" in config_text
-    approval_mentions = [
-        line.strip()
-        for line in config_text.splitlines()
-        if "explore-workflow" in line or "explore_workflow" in line or "approval_mode" in line
-    ]
-    approval_warning = any("approval_mode" in line and "approve" in line for line in approval_mentions)
+    project_config_path = project_path / ".codex" / "config.toml"
+    approval_locations = _codex_approval_locations([config_path, project_config_path])
+    approval_mentions = [location["text"] for location in approval_locations]
+    approval_warning = any("approval_mode" in location["text"] and "approve" in location["text"] for location in approval_locations)
 
     skill_path = project_path / ".codex" / "skills" / "explore-cache" / "SKILL.md"
     plugin_manifest = project_path / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json"
+    marketplace_path = project_path / ".agents" / "plugins" / "marketplace.json"
+    heartbeat_path = project_path / ".codex" / "explore-cache-heartbeat.md"
 
     cache_dir = project_path / "explore-cache"
     sessions_dir = cache_dir / "sessions"
@@ -842,13 +962,18 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "wrap_up_rate": wrap_up_rate,
             "write_rate": write_rate,
             "workflow_adoption_rate": workflow_adoption_rate,
+            "marketplace_ready": marketplace_path.exists(),
+            "heartbeat_template_ready": heartbeat_path.exists(),
+            "approval_locations_count": len(approval_locations),
         },
         "checks": {
             "global_codex_config": {"status": _status(config_path.exists()), "path": str(config_path)},
             "mcp_server": {"status": _status(has_mcp), "expected": "[mcp_servers.explore-cache] command=explore-cache-mcp"},
-            "approval_friction": {"status": "warning" if approval_warning else "ok", "mentions": approval_mentions},
+            "approval_friction": {"status": "warning" if approval_warning else "ok", "mentions": approval_mentions, "locations": approval_locations},
             "project_skill": {"status": _status(skill_path.exists()), "path": str(skill_path)},
             "repo_plugin": {"status": _status(plugin_manifest.exists(), warning=True), "path": str(plugin_manifest)},
+            "marketplace": {"status": _status(marketplace_path.exists(), warning=True), "path": str(marketplace_path)},
+            "heartbeat_template": {"status": _status(heartbeat_path.exists(), warning=True), "path": str(heartbeat_path)},
         },
         "signals": {
             "sessions": total_sessions,
@@ -863,17 +988,36 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     }
 
 
-def fix_codex(project_dir: str = ".", *, plugin: bool = False) -> list[str]:
+def fix_codex(
+    project_dir: str = ".",
+    *,
+    plugin: bool = False,
+    marketplace: bool = False,
+    heartbeat_template: bool = False,
+) -> list[str]:
     """Apply safe project-local Codex fixes without touching global user config."""
     output = generate_config("codex", project_dir, global_mode=False)
     if plugin:
         output.extend([""])
-        output.extend(generate_codex_plugin(project_dir))
+        output.extend(generate_codex_plugin(project_dir, marketplace=marketplace))
+    elif marketplace:
+        output.extend([""])
+        output.extend(generate_codex_marketplace(project_dir))
+    if heartbeat_template:
+        output.extend([""])
+        output.extend(generate_codex_heartbeat_template(project_dir))
     output.extend(["", "Note: global MCP config is not modified by doctor --fix; run `explore-cache config --agent codex --global` if needed."])
     return output
 
 
-def install_codex(project_dir: str = ".", *, global_mode: bool = False, plugin: bool = False) -> str:
+def install_codex(
+    project_dir: str = ".",
+    *,
+    global_mode: bool = False,
+    plugin: bool = False,
+    marketplace: bool = False,
+    heartbeat_template: bool = False,
+) -> str:
     """Install recommended Codex integration and return a human-readable report."""
     sections: list[str] = ["Explore Cache Codex install"]
     if global_mode:
@@ -885,11 +1029,25 @@ def install_codex(project_dir: str = ".", *, global_mode: bool = False, plugin: 
     sections.extend(["", "Project Skill:"])
     sections.extend(generate_config("codex", project_dir, global_mode=False))
 
+    sections.extend(["", "Repo Plugin:"])
     if plugin:
-        sections.extend(["", "Repo Plugin:"])
         sections.extend(generate_codex_plugin(project_dir))
+    else:
+        sections.append("- skipped; pass --plugin to write plugins/explore-cache")
 
-    sections.extend(["", "Doctor report:"])
+    sections.extend(["", "Marketplace:"])
+    if marketplace:
+        sections.extend(generate_codex_marketplace(project_dir))
+    else:
+        sections.append("- skipped; pass --marketplace to write .agents/plugins/marketplace.json")
+
+    sections.extend(["", "Heartbeat Template:"])
+    if heartbeat_template:
+        sections.extend(generate_codex_heartbeat_template(project_dir))
+    else:
+        sections.append("- skipped; pass --heartbeat-template to write .codex/explore-cache-heartbeat.md")
+
+    sections.extend(["", "Doctor Summary:"])
     sections.append(format_doctor(doctor_codex(project_dir), "text").rstrip())
     return "\n".join(sections) + "\n"
 
@@ -913,6 +1071,8 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
             lines.append(f"  expected: {check['expected']}")
         if check.get("mentions"):
             lines.append(f"  mentions: {', '.join(check['mentions'])}")
+        for location in check.get("locations", []):
+            lines.append(f"  location: {location['path']}:{location['line']}: {location['text']}")
     lines.extend(["", "Metrics:"])
     for key, value in metrics.items():
         lines.append(f"- {key}: {value}")
@@ -926,7 +1086,7 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
 
 # ── Project-level config generation ────────────────────────────────────
 
-def generate_config(agent: str, project_dir: str = ".", global_mode: bool = False) -> list[str]:
+def generate_config(agent: str, project_dir: str = ".", global_mode: bool = False, marketplace: bool = False) -> list[str]:
     """Generate configuration files for the specified agent.
 
     If global_mode is True, also generates global config after project-level.
@@ -935,7 +1095,7 @@ def generate_config(agent: str, project_dir: str = ".", global_mode: bool = Fals
     project_path = Path(project_dir).resolve()
 
     if agent == "codex-plugin":
-        return generate_codex_plugin(project_dir)
+        return generate_codex_plugin(project_dir, marketplace=marketplace)
 
     if agent == "all":
         for agent_name in AGENT_CONFIGS:

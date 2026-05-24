@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from explore_cache.core import ExploreCache
-from explore_cache.config import doctor_codex, fix_codex, format_doctor, generate_config, generate_global_config, install_codex
+from explore_cache.config import codex_heartbeat_template, doctor_codex, fix_codex, format_doctor, generate_config, generate_global_config, install_codex
 from explore_cache.git_utils import uncommitted_changes
 from explore_cache.deepseek import DeepSeekClient
 from explore_cache.mcp_server import ExploreCacheMCPServer
@@ -566,6 +566,9 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertTrue(required.issubset(tools["explore-workflow"]["input"]))
         self.assertEqual(tools["explore-workflow"]["input"], tools["explore_workflow"]["input"])
         self.assertEqual(tools["doctor"]["input"]["agent"], "codex")
+        self.assertIn("marketplace", tools["doctor"]["input"])
+        self.assertIn("heartbeat_template", tools["doctor"]["input"])
+        self.assertIn("codex-heartbeat-template", tools)
 
     def test_mcp_server_tools_list_and_call(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1021,8 +1024,12 @@ class ExploreCacheTests(unittest.TestCase):
         readme = Path("README.md").read_text(encoding="utf-8")
         codex_doc = Path("docs/install-codex.md").read_text(encoding="utf-8")
         self.assertIn("install-codex", readme)
+        self.assertIn("--marketplace", readme)
+        self.assertIn("--heartbeat-template", readme)
         self.assertIn("explore_workflow", readme)
         self.assertIn("install-codex", codex_doc)
+        self.assertIn("Marketplace", codex_doc)
+        self.assertIn("Heartbeat template", codex_doc)
         self.assertIn("compatibility alias", codex_doc)
 
     def test_codex_config_generation_writes_skill(self):
@@ -1053,6 +1060,55 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(manifest["mcpServers"], "./.mcp.json")
             self.assertTrue(any("Codex plugin bundle" in line for line in lines))
 
+    def test_codex_plugin_generation_with_marketplace(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            lines = generate_config("codex-plugin", str(project), marketplace=True)
+            marketplace_path = project / ".agents" / "plugins" / "marketplace.json"
+            payload = json.loads(marketplace_path.read_text(encoding="utf-8"))
+            entries = [item for item in payload["plugins"] if item["name"] == "explore-cache"]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["source"]["path"], "./plugins/explore-cache")
+            self.assertTrue(any("marketplace.json" in line for line in lines))
+
+    def test_codex_marketplace_generation_merges_existing_entries(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            marketplace_path = project / ".agents" / "plugins" / "marketplace.json"
+            marketplace_path.parent.mkdir(parents=True)
+            marketplace_path.write_text(
+                json.dumps(
+                    {
+                        "name": "local",
+                        "interface": {"displayName": "Local"},
+                        "plugins": [
+                            {
+                                "name": "other-plugin",
+                                "source": {"source": "local", "path": "./plugins/other-plugin"},
+                                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                                "category": "Productivity",
+                            }
+                        ],
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            generate_config("codex-plugin", str(project), marketplace=True)
+            payload = json.loads(marketplace_path.read_text(encoding="utf-8"))
+            self.assertEqual([item["name"] for item in payload["plugins"]], ["other-plugin", "explore-cache"])
+            self.assertEqual(payload["interface"]["displayName"], "Local")
+
+    def test_codex_marketplace_generation_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            generate_config("codex-plugin", str(project), marketplace=True)
+            generate_config("codex-plugin", str(project), marketplace=True)
+            payload = json.loads((project / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
+            entries = [item for item in payload["plugins"] if item["name"] == "explore-cache"]
+            self.assertEqual(len(entries), 1)
+
     def test_codex_doctor_fix_generates_project_skill(self):
         with tempfile.TemporaryDirectory() as tmp_project:
             project = Path(tmp_project)
@@ -1069,13 +1125,26 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertTrue((project / ".codex" / "skills" / "explore-cache" / "SKILL.md").exists())
             self.assertTrue((project / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json").exists())
 
+    def test_codex_doctor_fix_with_marketplace_and_heartbeat_is_project_local(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            with patch("pathlib.Path.home", return_value=home):
+                lines = fix_codex(str(project), marketplace=True, heartbeat_template=True)
+            self.assertTrue((project / ".agents" / "plugins" / "marketplace.json").exists())
+            self.assertTrue((project / ".codex" / "explore-cache-heartbeat.md").exists())
+            self.assertFalse((home / ".codex" / "config.toml").exists())
+            self.assertTrue(any("global MCP config is not modified" in line for line in lines))
+
     def test_install_codex_plugin_generates_skill_plugin_and_report(self):
         with tempfile.TemporaryDirectory() as tmp_project:
             project = Path(tmp_project)
             output = install_codex(str(project), global_mode=False, plugin=True)
             self.assertTrue((project / ".codex" / "skills" / "explore-cache" / "SKILL.md").exists())
             self.assertTrue((project / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json").exists())
-            self.assertIn("Doctor report", output)
+            self.assertIn("Doctor Summary", output)
+            self.assertIn("Marketplace:", output)
+            self.assertIn("Heartbeat Template:", output)
             self.assertIn("skipped; pass --global", output)
 
     def test_install_codex_global_writes_codex_config(self):
@@ -1088,6 +1157,29 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertTrue(config_path.exists())
             self.assertIn("explore-cache-mcp", config_path.read_text(encoding="utf-8"))
             self.assertIn("Global MCP config", output)
+
+    def test_codex_heartbeat_template_text_and_json_are_stable(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            text_output = codex_heartbeat_template(tmp_project, "text")
+            json_output = json.loads(codex_heartbeat_template(tmp_project, "json"))
+            self.assertIn("Explore Cache Codex Heartbeat Template", text_output)
+            self.assertIn("wrap_up", text_output)
+            self.assertIn("auto_end=true", text_output)
+            self.assertIn("thread", text_output)
+            self.assertEqual(json_output["name"], "Explore Cache silent wrap-up")
+            self.assertIn("wrap_up", json_output["prompt"])
+            self.assertIn("auto_end=true", json_output["prompt"])
+
+    def test_install_codex_heartbeat_template_writes_project_file(self):
+        with tempfile.TemporaryDirectory() as tmp_project:
+            project = Path(tmp_project)
+            output = install_codex(str(project), heartbeat_template=True)
+            heartbeat_path = project / ".codex" / "explore-cache-heartbeat.md"
+            self.assertTrue(heartbeat_path.exists())
+            heartbeat_text = heartbeat_path.read_text(encoding="utf-8")
+            self.assertIn("wrap_up", heartbeat_text)
+            self.assertIn("auto_end=true", heartbeat_text)
+            self.assertIn("Heartbeat Template", output)
 
     def test_codex_doctor_reports_skill_plugin_and_approval(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
@@ -1120,9 +1212,41 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("wrap_up_rate", payload["metrics"])
             self.assertIn("write_rate", payload["metrics"])
             self.assertIn("workflow_adoption_rate", payload["metrics"])
+            self.assertIn("marketplace_ready", payload["metrics"])
+            self.assertIn("heartbeat_template_ready", payload["metrics"])
+            self.assertIn("approval_locations_count", payload["metrics"])
             rendered = format_doctor(payload, "text")
             self.assertIn("Integration score", rendered)
             self.assertIn("approval_friction", rendered)
+
+    def test_codex_doctor_reports_global_and_project_approval_locations(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            global_config = home / ".codex" / "config.toml"
+            project_config = project / ".codex" / "config.toml"
+            global_config.parent.mkdir(parents=True)
+            project_config.parent.mkdir(parents=True)
+            global_config.write_text(
+                '[mcp_servers.explore-cache]\ncommand = "explore-cache-mcp"\n\n[mcp_servers.explore-cache.tools.explore-workflow]\napproval_mode = "approve"\n',
+                encoding="utf-8",
+            )
+            project_config.write_text(
+                '[mcp_servers.explore-cache.tools.explore_workflow]\napproval_mode = "approve"\n',
+                encoding="utf-8",
+            )
+
+            with patch("pathlib.Path.home", return_value=home):
+                payload = doctor_codex(str(project))
+
+            locations = payload["checks"]["approval_friction"]["locations"]
+            paths = {location["path"] for location in locations}
+            self.assertIn(str(global_config), paths)
+            self.assertIn(str(project_config.resolve()), paths)
+            self.assertTrue(all("line" in location and "text" in location for location in locations))
+            rendered = format_doctor(payload, "text")
+            self.assertIn(f"{global_config}:5", rendered)
+            self.assertIn(f"{project_config.resolve()}:2", rendered)
 
     def test_codex_config_generation_preserves_numeric_settings(self):
         with tempfile.TemporaryDirectory() as tmp_home:

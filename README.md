@@ -139,7 +139,7 @@ explore-cache config --agent cursor         # 创建 .cursor/mcp.json
 
 配置后**重启代理**并验证连接（如 Claude Code 用 `claude mcp list`）。
 
-Codex 推荐优先使用 `explore-cache install-codex --project . --global` 一键安装 MCP + Skill；需要分发壳时加 `--plugin`。也可分步运行 `config --agent codex --global`、`config --agent codex --project .`、`config --agent codex-plugin --project .`。可用 `explore-cache doctor --agent codex --project .` 诊断调用率低、approval 摩擦、Skill/Plugin 缺失和 session wrap-up 缺失；`explore_workflow` 是 `explore-workflow` 的兼容别名。
+Codex 推荐优先使用 `explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template` 一键安装 MCP + Skill，并生成 repo-local Plugin、marketplace entry 和 Desktop heartbeat 模板。Marketplace 只提升 Codex UI discoverability；heartbeat template 只辅助 Desktop wrap-up，不会自动创建 app automation。也可分步运行 `config --agent codex --global`、`config --agent codex --project .`、`config --agent codex-plugin --project . --marketplace`。可用 `explore-cache doctor --agent codex --project .` 诊断调用率低、approval 摩擦、Skill/Plugin 缺失和 session wrap-up 缺失；`explore_workflow` 是 `explore-workflow` 的兼容别名。
 
 ### Codex 平台矩阵
 
