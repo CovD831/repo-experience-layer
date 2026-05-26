@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from importlib import resources
@@ -369,7 +370,8 @@ def codex_heartbeat_template(project_dir: str = ".", output_format: str = "text"
         "prompt": (
             "Silently wrap up explore-cache for this Codex thread. If the explore-cache MCP tool is available, "
             "call `explore_workflow` (or canonical `explore-workflow`) with `lifecycle_phase=wrap_up` and "
-            "`auto_end=true` for the current thread. Preserve thread context, do not create user-facing output "
+            "`auto_end=true`, `lookup_mode=auto`, and `response_mode=silent` for the current thread. "
+            "Preserve thread context, do not create user-facing output "
             "unless a useful cache hit or write needs a brief note, and continue quietly if the tool is unavailable."
         ),
         "note": "Template only; this does not create a Codex app automation.",
@@ -873,6 +875,91 @@ def _codex_approval_locations(paths: list[Path]) -> list[dict[str, Any]]:
     return locations
 
 
+def _codex_runtime_checks(project_path: Path, timeout: float = 3.0) -> dict[str, Any]:
+    command_path = shutil.which("explore-cache-mcp")
+    command_check = {
+        "status": _status(command_path is not None),
+        "command": "explore-cache-mcp",
+        "path": command_path,
+    }
+    handshake_check: dict[str, Any] = {
+        "status": "missing" if command_path is None else "warning",
+        "command": "explore-cache-mcp --project <project>",
+    }
+    if command_path is None:
+        handshake_check["reason"] = "command_not_found"
+        return {
+            "command_path": command_check,
+            "stdio_handshake": handshake_check,
+        }
+
+    requests = [
+        {"jsonrpc": "2.0", "method": "initialize", "id": 1},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "method": "tools/list", "id": 2},
+    ]
+    stdin = "\n".join(json.dumps(item) for item in requests) + "\n"
+    try:
+        proc = subprocess.run(
+            [command_path, "--project", str(project_path)],
+            input=stdin,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        handshake_check.update({"status": "warning", "reason": type(exc).__name__, "error": str(exc)})
+        return {
+            "command_path": command_check,
+            "stdio_handshake": handshake_check,
+        }
+
+    stdout_lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    tool_names: list[str] = []
+    protocol_ok = False
+    for line in stdout_lines:
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        result = payload.get("result") if isinstance(payload, dict) else None
+        if isinstance(result, dict) and result.get("protocolVersion"):
+            protocol_ok = True
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if isinstance(tools, list):
+            tool_names = [tool.get("name", "") for tool in tools if isinstance(tool, dict)]
+
+    has_workflow = "explore-workflow" in tool_names or "explore_workflow" in tool_names
+    handshake_check.update(
+        {
+            "status": _status(proc.returncode == 0 and protocol_ok and has_workflow, warning=True),
+            "returncode": proc.returncode,
+            "protocol_ok": protocol_ok,
+            "workflow_tool_present": has_workflow,
+            "tool_count": len(tool_names),
+        }
+    )
+    if proc.stderr.strip():
+        handshake_check["stderr"] = proc.stderr.strip()[:500]
+    return {
+        "command_path": command_check,
+        "stdio_handshake": handshake_check,
+    }
+
+
+def _codex_config_has_explore_cache(config_text: str) -> bool:
+    if tomllib is not None and config_text.strip():
+        try:
+            parsed = tomllib.loads(config_text)
+            server = parsed.get("mcp_servers", {}).get("explore-cache", {})
+            if isinstance(server, dict):
+                return server.get("command") == "explore-cache-mcp"
+        except ValueError:
+            pass
+    return "mcp_servers" in config_text and "explore-cache" in config_text and "explore-cache-mcp" in config_text
+
+
 def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     """Inspect Codex explore-cache integration and adoption signals."""
     project_path = Path(project_dir).resolve()
@@ -884,11 +971,12 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
         except OSError:
             config_text = ""
 
-    has_mcp = "[mcp_servers.explore-cache]" in config_text and "explore-cache-mcp" in config_text
+    has_mcp = _codex_config_has_explore_cache(config_text)
     project_config_path = project_path / ".codex" / "config.toml"
     approval_locations = _codex_approval_locations([config_path, project_config_path])
     approval_mentions = [location["text"] for location in approval_locations]
     approval_warning = any("approval_mode" in location["text"] and "approve" in location["text"] for location in approval_locations)
+    runtime_checks = _codex_runtime_checks(project_path)
 
     skill_path = project_path / ".codex" / "skills" / "explore-cache" / "SKILL.md"
     plugin_manifest = project_path / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json"
@@ -931,8 +1019,11 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     wrap_up_rate = round(ended_sessions / total_sessions, 3) if total_sessions else 0.0
     write_rate = round(written_sessions / ended_sessions, 3) if ended_sessions else 0.0
     workflow_adoption_rate = round(workflow_like_sessions / total_sessions, 3) if total_sessions else 0.0
+    runtime_ready = runtime_checks["command_path"]["status"] == "ok" and runtime_checks["stdio_handshake"]["status"] == "ok"
     integration_score = 0
     integration_score += 25 if has_mcp else 0
+    integration_score += 10 if runtime_checks["command_path"]["status"] == "ok" else 0
+    integration_score += 10 if runtime_checks["stdio_handshake"]["status"] == "ok" else 0
     integration_score += 25 if skill_path.exists() else 0
     integration_score += 10 if plugin_manifest.exists() else 0
     integration_score += 15 if not approval_warning else 0
@@ -942,7 +1033,16 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
 
     recommendations: list[str] = []
     if not has_mcp:
-        recommendations.append("Run `explore-cache config --agent codex --global` to install the MCP server.")
+        if runtime_ready:
+            recommendations.append(
+                "Runtime MCP is available now, but global Codex config is missing a persistent `explore-cache` server entry; run `explore-cache config --agent codex --global` if you want it available after restart."
+            )
+        else:
+            recommendations.append("Run `explore-cache config --agent codex --global` to install the MCP server.")
+    if runtime_checks["command_path"]["status"] != "ok":
+        recommendations.append("Install the package or fix PATH so `explore-cache-mcp` is available to Codex.")
+    elif runtime_checks["stdio_handshake"]["status"] != "ok":
+        recommendations.append("Run a direct stdio handshake against `explore-cache-mcp --project .` to diagnose MCP startup.")
     if approval_warning:
         recommendations.append("Remove or relax approval friction for explore-workflow if your Codex client supports trusted MCP calls.")
     if not skill_path.exists():
@@ -965,10 +1065,15 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "marketplace_ready": marketplace_path.exists(),
             "heartbeat_template_ready": heartbeat_path.exists(),
             "approval_locations_count": len(approval_locations),
+            "mcp_command_ready": runtime_checks["command_path"]["status"] == "ok",
+            "mcp_stdio_ready": runtime_checks["stdio_handshake"]["status"] == "ok",
+            "runtime_ready": runtime_ready,
         },
         "checks": {
             "global_codex_config": {"status": _status(config_path.exists()), "path": str(config_path)},
             "mcp_server": {"status": _status(has_mcp), "expected": "[mcp_servers.explore-cache] command=explore-cache-mcp"},
+            "mcp_command_path": runtime_checks["command_path"],
+            "mcp_stdio_handshake": runtime_checks["stdio_handshake"],
             "approval_friction": {"status": "warning" if approval_warning else "ok", "mentions": approval_mentions, "locations": approval_locations},
             "project_skill": {"status": _status(skill_path.exists()), "path": str(skill_path)},
             "repo_plugin": {"status": _status(plugin_manifest.exists(), warning=True), "path": str(plugin_manifest)},
@@ -1076,6 +1181,17 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
     lines.extend(["", "Metrics:"])
     for key, value in metrics.items():
         lines.append(f"- {key}: {value}")
+    runtime_command = payload["checks"].get("mcp_command_path", {})
+    runtime_handshake = payload["checks"].get("mcp_stdio_handshake", {})
+    lines.extend(
+        [
+            "",
+            "Runtime:",
+            f"- command_path: {runtime_command.get('status')} {runtime_command.get('path') or ''}".rstrip(),
+            f"- stdio_handshake: {runtime_handshake.get('status')} tool_count={runtime_handshake.get('tool_count', 0)}",
+            f"- global_config: {payload['checks'].get('mcp_server', {}).get('status')}",
+        ]
+    )
     lines.extend(["", "Signals:"])
     for key, value in payload["signals"].items():
         lines.append(f"- {key}: {value}")

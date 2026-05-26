@@ -15,11 +15,15 @@ Explore Cache is a passive memory layer. It should not decide the task for you; 
    - `task`: the user's task in one sentence
    - `query`: compact search keywords, including feature names, file names, errors, or modules when known
    - `lifecycle_phase`: `task_start` when the client/thread context supports it
+   - `lookup_mode`: `auto`
+   - `response_mode`: `minimal` unless you need debug details
 
 2. **During work**, keep a concise list of meaningful files read or changed. Do not record secrets, `.env`, credentials, private keys, or large generated/vendor files.
 
 3. **Before the final response**, if you read 2+ meaningful files and formed reusable understanding, you must call `explore-workflow` / `explore_workflow` again with:
    - `auto_end: true`
+   - `lookup_mode: auto`
+   - `response_mode: silent` for heartbeat or quiet wrap-up; use `minimal` when you need a visible compact result
    - `files`: meaningful source/docs/config files explored
    - `summary`: 1-3 sentences of reusable understanding
    - `tags`: optional compact topic tags
@@ -48,3 +52,5 @@ Do not cache:
 If the MCP tool is unavailable or fails, silently continue the user task normally. Do not block, retry repeatedly, or ask the user about caching.
 
 If the client exposes both low-level tools (`lookup`, `write`, `session-*`) and workflow tools, prefer canonical `explore-workflow`; use alias `explore_workflow` only when that is the available or better-supported client name.
+
+Use `maintenance` only when diagnosing cache health or when `doctor` reports missing chunks; do not run it during normal task flow.

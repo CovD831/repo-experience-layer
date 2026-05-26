@@ -82,6 +82,8 @@ class ExploreCache:
     SQLITE_AVAILABLE = True  # Set to False if sqlite import fails
     INJECT_POLICIES = {"fresh_only", "fresh_warm_only", "include_stale"}
     WORKSPACE_MODES = {"default", "sensitive"}
+    WORKFLOW_LOOKUP_MODES = {"always", "auto", "never"}
+    WORKFLOW_RESPONSE_MODES = {"silent", "minimal", "summary", "debug"}
     SECTION_NAME_ALIASES = {
         "summary": "summary",
         "task": "task",
@@ -104,6 +106,9 @@ class ExploreCache:
         self.relations = RelationStore(self.cache_dir)
         self.sqlite = self._init_sqlite()
         self.sync = SyncManager(self.cache_dir)
+        self._lookup_body_cache: dict[str, str] | None = None
+        self._lookup_summary_cache: dict[str, str] | None = None
+        self._lookup_status_cache: dict[str, str] | None = None
 
     def _init_sqlite(self) -> SqliteStore | None:
         """Initialize SQLite store, falling back gracefully if unavailable."""
@@ -356,6 +361,9 @@ class ExploreCache:
         project_root = str(self.project_root)
         self._git_dirty_cache = uncommitted_changes(project_root)
         self._git_changed_cache = tracked_changes_since(self.ctx.head_commit, project_root) if self.ctx.head_commit else []
+        self._lookup_body_cache = {}
+        self._lookup_summary_cache = {}
+        self._lookup_status_cache = {}
 
         try:
             index = self._load_index()
@@ -438,24 +446,26 @@ class ExploreCache:
                     "more_candidates": extras,
                     "suppressed_results": suppressed_selected,
                 }
+                output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
                 if session_id:
                     self.record_session_event(
                         session_id,
                         "lookup",
-                        {
-                            "query": query,
-                            "max_chunks": max_chunks,
-                            "detail_level": detail_level,
-                            "feedback_level": feedback_level,
-                            "result_count": len(selected),
-                            "more_candidates": len(extras),
-                            "suppressed_results": len(suppressed_selected),
-                            "inject_policy": inject_policy,
-                            "workspace_mode": workspace_mode,
-                            "output_format": output_format,
-                        },
+                        self._lookup_event_payload(
+                            query=query,
+                            max_chunks=max_chunks,
+                            detail_level=detail_level,
+                            feedback_level=feedback_level,
+                            selected=selected,
+                            extras=extras,
+                            suppressed_selected=suppressed_selected,
+                            inject_policy=inject_policy,
+                            workspace_mode=workspace_mode,
+                            output_format=output_format,
+                            output_chars=len(output_text),
+                        ),
                     )
-                return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+                return output_text
             blocks = []
             if feedback_level != "off":
                 summary_lines = [
@@ -514,25 +524,30 @@ class ExploreCache:
                     f"## Suppressed matches\n- {len(suppressed_selected)} matches suppressed under policy `{inject_policy}`: {counts_text}\n"
                 )
             if session_id:
+                output_text = "\n".join(blocks).strip() + "\n"
                 self.record_session_event(
                     session_id,
                     "lookup",
-                    {
-                        "query": query,
-                        "max_chunks": max_chunks,
-                        "detail_level": detail_level,
-                        "feedback_level": feedback_level,
-                        "result_count": len(selected),
-                        "more_candidates": len(extras),
-                        "suppressed_results": len(suppressed_selected),
-                        "inject_policy": inject_policy,
-                        "workspace_mode": workspace_mode,
-                        "output_format": output_format,
-                    },
+                    self._lookup_event_payload(
+                        query=query,
+                        max_chunks=max_chunks,
+                        detail_level=detail_level,
+                        feedback_level=feedback_level,
+                        selected=selected,
+                        extras=extras,
+                        suppressed_selected=suppressed_selected,
+                        inject_policy=inject_policy,
+                        workspace_mode=workspace_mode,
+                        output_format=output_format,
+                        output_chars=len(output_text),
+                    ),
                 )
         finally:
             self._git_dirty_cache = None
             self._git_changed_cache = None
+            self._lookup_body_cache = None
+            self._lookup_summary_cache = None
+            self._lookup_status_cache = None
         return "\n".join(blocks).strip() + "\n"
 
     def status(self, show: str | None = None, list_only: bool = False, rebuild_index: bool = False) -> str:
@@ -560,6 +575,80 @@ class ExploreCache:
             f"freshness: {json.dumps(fresh_counts, ensure_ascii=False, sort_keys=True)}\n"
         )
 
+    def maintenance(
+        self,
+        *,
+        apply: bool = False,
+        prune_sessions: bool = False,
+        max_session_age_seconds: int = 86400,
+        missing_only: bool = True,
+    ) -> dict[str, Any]:
+        index = self._load_index()
+        status_counts: dict[str, int] = {}
+        missing_chunks: list[str] = []
+        dirty_chunks: list[dict[str, str]] = []
+        for chunk in index.chunks.values():
+            status = self._freshness_status(chunk)
+            status_counts[status] = status_counts.get(status, 0) + 1
+            if status == "missing":
+                missing_chunks.append(chunk.id)
+            elif status in {"dirty_files", "dirty_dirs", "cross_branch", "invalidated"}:
+                dirty_chunks.append({"id": chunk.id, "status": status})
+
+        actions: list[dict[str, Any]] = []
+        if apply and missing_chunks:
+            for chunk_id in missing_chunks:
+                index.chunks.pop(chunk_id, None)
+            self._rebuild_indexes(index)
+            self._save_index(index)
+            self._sync_sqlite_from_index(index)
+            actions.append({"action": "remove_missing_chunks", "count": len(missing_chunks), "chunks": missing_chunks})
+        session_counts = self._session_counts()
+        sessions_pruned = 0
+        if apply and prune_sessions:
+            sessions_pruned = self._cleanup_old_sessions(max_age_seconds=max_session_age_seconds)
+            actions.append({"action": "prune_old_sessions", "count": sessions_pruned, "max_age_seconds": max_session_age_seconds})
+            session_counts = self._session_counts()
+
+        recommendations: list[str] = []
+        if missing_chunks and not apply:
+            recommendations.append("Run maintenance with apply=true to remove missing chunk records from the index.")
+        if dirty_chunks:
+            recommendations.append("Review dirty chunks before invalidating; they may still be useful but should not be injected by default.")
+        if session_counts["ended"] > 0 and not prune_sessions:
+            recommendations.append("Pass prune_sessions=true with apply=true to prune old ended session files when desired.")
+        if not recommendations:
+            recommendations.append("Cache health looks clean.")
+
+        return {
+            "project": str(self.project_root),
+            "apply": apply,
+            "prune_sessions": prune_sessions,
+            "max_session_age_seconds": max_session_age_seconds,
+            "missing_only": missing_only,
+            "status_counts": status_counts,
+            "missing_chunks": missing_chunks,
+            "dirty_chunks": dirty_chunks[:20],
+            "session_counts": session_counts,
+            "sessions_pruned": sessions_pruned,
+            "actions": actions,
+            "recommendations": recommendations,
+        }
+
+    def _session_counts(self) -> dict[str, int]:
+        counts = {"total": 0, "active": 0, "ended": 0, "other": 0}
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                status = load_json(session_path).get("status")
+            except Exception:
+                continue
+            counts["total"] += 1
+            if status in {"active", "ended"}:
+                counts[status] += 1
+            else:
+                counts["other"] += 1
+        return counts
+
     def _cleanup_old_sessions(self, max_age_seconds: int = 86400) -> int:
         """Remove session files older than max_age_seconds."""
         import time as _time
@@ -568,10 +657,11 @@ class ExploreCache:
         for session_path in self.sessions_dir.glob("*.json"):
             try:
                 mtime = session_path.stat().st_mtime
-                if mtime < cutoff:
+                status = load_json(session_path).get("status")
+                if status == "ended" and mtime < cutoff:
                     session_path.unlink()
                     removed += 1
-            except OSError:
+            except (OSError, json.JSONDecodeError):
                 pass
         return removed
 
@@ -867,7 +957,13 @@ class ExploreCache:
         source: str = "auto",
         no_cache: bool = False,
         auto_end: bool = False,
+        lookup_mode: str = "always",
+        response_mode: str = "summary",
     ) -> dict[str, Any]:
+        if lookup_mode not in self.WORKFLOW_LOOKUP_MODES:
+            raise ValueError(f"invalid lookup_mode: {lookup_mode}")
+        if response_mode not in self.WORKFLOW_RESPONSE_MODES:
+            raise ValueError(f"invalid response_mode: {response_mode}")
         binding_info = {"state": "unbound"}
         phase = lifecycle_phase or ("wrap_up" if auto_end else "observe")
         if thread_id:
@@ -905,7 +1001,12 @@ class ExploreCache:
         session.updated_at = _now()
         self._save_session(session)
         lookup_payload = None
-        if lookup_query or task:
+        should_lookup = self._workflow_should_lookup(
+            lookup_mode=lookup_mode,
+            lifecycle_phase=phase,
+            has_query=bool(lookup_query or task),
+        )
+        if should_lookup:
             lookup_text = self.lookup(
                 lookup_query or task or "",
                 max_chunks=3,
@@ -932,8 +1033,56 @@ class ExploreCache:
             "write_decision": write_result or session.write_result or None,
             "summary_payload": summary_payload,
             "feedback_level": feedback_level,
+            "lookup_mode": lookup_mode,
+            "response_mode": response_mode,
         }
-        return payload
+        if response_mode == "debug":
+            payload["lookup_payload"] = lookup_payload
+        return self._workflow_response(payload, response_mode)
+
+    def _workflow_should_lookup(self, *, lookup_mode: str, lifecycle_phase: str, has_query: bool) -> bool:
+        if not has_query or lookup_mode == "never":
+            return False
+        if lookup_mode == "always":
+            return True
+        return lifecycle_phase == "task_start"
+
+    def _workflow_response(self, payload: dict[str, Any], response_mode: str) -> dict[str, Any]:
+        if response_mode == "silent":
+            return self._silent_workflow_response(payload)
+        if response_mode != "minimal":
+            return payload
+        summary = payload.get("summary_payload") or {}
+        compact = {
+            "session_id": payload.get("session_id"),
+            "thread_binding": payload.get("thread_binding"),
+            "lookup_hit": payload.get("lookup_hit"),
+            "write_decision": payload.get("write_decision"),
+            "status": summary.get("status"),
+            "files_observed": summary.get("files_observed"),
+            "suggested_next_action": summary.get("suggested_next_action"),
+            "lookup_mode": payload.get("lookup_mode"),
+            "response_mode": response_mode,
+        }
+        return {key: value for key, value in compact.items() if value is not None}
+
+    def _silent_workflow_response(self, payload: dict[str, Any]) -> dict[str, Any]:
+        summary = payload.get("summary_payload") or {}
+        write_decision = payload.get("write_decision")
+        lookup_hit = payload.get("lookup_hit")
+        compact = {
+            "session_id": payload.get("session_id"),
+            "status": summary.get("status"),
+            "response_mode": "silent",
+        }
+        useful_lookup = isinstance(lookup_hit, dict) and int(lookup_hit.get("matched_chunks") or 0) > 0
+        useful_write = isinstance(write_decision, dict) and write_decision.get("decision") in {"written", "updated"}
+        judgment_required = isinstance(write_decision, dict) and bool(write_decision.get("judgment_required"))
+        if useful_lookup:
+            compact["lookup_hit"] = lookup_hit
+        if useful_write or judgment_required:
+            compact["write_decision"] = write_decision
+        return {key: value for key, value in compact.items() if value is not None}
 
     def _resolve_thread_session(
         self,
@@ -1439,18 +1588,31 @@ class ExploreCache:
         return None
 
     def _read_chunk_body(self, chunk: ChunkRecord) -> str:
+        if self._lookup_body_cache is not None and chunk.id in self._lookup_body_cache:
+            return self._lookup_body_cache[chunk.id]
         path = self.project_root / chunk.path
         if not path.exists():
-            return "# Summary\n(Missing chunk file)"
-        frontmatter, body = parse_markdown_frontmatter(path.read_text(encoding="utf-8"))
-        return body or "# Summary\n(Empty)"
+            body = "# Summary\n(Missing chunk file)"
+        else:
+            frontmatter, body = parse_markdown_frontmatter(path.read_text(encoding="utf-8"))
+            body = body or "# Summary\n(Empty)"
+        if self._lookup_body_cache is not None:
+            self._lookup_body_cache[chunk.id] = body
+        return body
 
     def _chunk_summary(self, chunk: ChunkRecord) -> str:
+        if self._lookup_summary_cache is not None and chunk.id in self._lookup_summary_cache:
+            return self._lookup_summary_cache[chunk.id]
         body = self._read_chunk_body(chunk)
         for line in body.splitlines():
             if line.strip() and not line.startswith("#"):
-                return line.strip()
-        return ""
+                summary = line.strip()
+                break
+        else:
+            summary = ""
+        if self._lookup_summary_cache is not None:
+            self._lookup_summary_cache[chunk.id] = summary
+        return summary
 
     def _select_benchmark_chunk(self, chunks: list[ChunkRecord]) -> ChunkRecord | None:
         eligible = [chunk for chunk in chunks if self._freshness_status(chunk) != "missing"]
@@ -2236,6 +2398,60 @@ class ExploreCache:
                 payload = session.write_result.get("summary_payload")
                 if isinstance(payload, dict):
                     total += float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
+            total += self._session_lookup_saved_tokens(session)
+        return total
+
+    def _lookup_event_payload(
+        self,
+        *,
+        query: str,
+        max_chunks: int,
+        detail_level: int,
+        feedback_level: str,
+        selected: list[tuple[float, ChunkRecord, str]],
+        extras: list[dict[str, Any]],
+        suppressed_selected: list[dict[str, Any]],
+        inject_policy: str,
+        workspace_mode: str,
+        output_format: str,
+        output_chars: int,
+    ) -> dict[str, Any]:
+        source_chars = self._estimate_unique_source_chars([chunk for _, chunk, _ in selected])
+        source_tokens = self._estimate_tokens(source_chars)
+        lookup_tokens = self._estimate_tokens(output_chars)
+        saved_tokens = max(0.0, source_tokens - lookup_tokens)
+        return {
+            "query": query,
+            "max_chunks": max_chunks,
+            "detail_level": detail_level,
+            "feedback_level": feedback_level,
+            "result_count": len(selected),
+            "more_candidates": len(extras),
+            "suppressed_results": len(suppressed_selected),
+            "inject_policy": inject_policy,
+            "workspace_mode": workspace_mode,
+            "output_format": output_format,
+            "source_chars": source_chars,
+            "lookup_chars": output_chars,
+            "estimated_source_tokens": source_tokens,
+            "estimated_lookup_tokens": lookup_tokens,
+            "estimated_saved_tokens": saved_tokens,
+        }
+
+    def _estimate_unique_source_chars(self, chunks: list[ChunkRecord]) -> int:
+        files: set[str] = set()
+        for chunk in chunks:
+            files.update(chunk.files)
+        return sum(len(self._safe_read_file(file)) for file in sorted(files))
+
+    def _session_lookup_saved_tokens(self, session: SessionRecord) -> float:
+        total = 0.0
+        for event in session.events:
+            if event.get("type") != "lookup":
+                continue
+            payload = event.get("payload") or {}
+            if isinstance(payload, dict):
+                total += float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
         return total
 
     def _auto_write_success_rate(self) -> float:
@@ -2353,10 +2569,10 @@ class ExploreCache:
             if decision in {"written", "updated"}:
                 chunks_written = 1
         lookup_hit = lookup_count > 0
-        estimated_saved_tokens = 0.0
+        estimated_saved_tokens = self._session_lookup_saved_tokens(session)
         if isinstance(write_result, dict):
             payload = write_result.get("summary_payload")
-            if isinstance(payload, dict):
+            if isinstance(payload, dict) and estimated_saved_tokens <= 0:
                 estimated_saved_tokens = float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
         suggested_next_action = "none"
         if session.status == "active":
@@ -2436,29 +2652,37 @@ class ExploreCache:
         }
 
     def _freshness_status(self, chunk: ChunkRecord) -> str:
+        if self._lookup_status_cache is not None and chunk.id in self._lookup_status_cache:
+            return self._lookup_status_cache[chunk.id]
         if not (self.project_root / chunk.path).exists():
-            return "missing"
-        if chunk.invalidated:
-            return "invalidated"
-        project_root = str(self.project_root)
-        if not self.ctx.repo_root:
-            return self._mtime_status(chunk)
-        # Use cached git state if available (set by lookup())
-        dirty = getattr(self, "_git_dirty_cache", None)
-        if dirty is None:
-            dirty = uncommitted_changes(project_root)
-        changed = getattr(self, "_git_changed_cache", None)
-        if changed is None:
-            changed = tracked_changes_since(chunk.base_commit, project_root)
-        if dirty and file_exact_match(dirty, chunk.files):
-            return "dirty_files"
-        if changed and any_path_matches(changed, chunk.files, chunk.dirs):
-            return "dirty_dirs"
-        if self.ctx.head_commit and chunk.base_commit and not is_ancestor(chunk.base_commit, self.ctx.head_commit, project_root):
-            return "cross_branch"
-        if changed or dirty:
-            return "warm"
-        return "fresh"
+            status = "missing"
+        elif chunk.invalidated:
+            status = "invalidated"
+        else:
+            project_root = str(self.project_root)
+            if not self.ctx.repo_root:
+                status = self._mtime_status(chunk)
+            else:
+                # Use cached git state if available (set by lookup())
+                dirty = getattr(self, "_git_dirty_cache", None)
+                if dirty is None:
+                    dirty = uncommitted_changes(project_root)
+                changed = getattr(self, "_git_changed_cache", None)
+                if changed is None:
+                    changed = tracked_changes_since(chunk.base_commit, project_root)
+                if dirty and file_exact_match(dirty, chunk.files):
+                    status = "dirty_files"
+                elif changed and any_path_matches(changed, chunk.files, chunk.dirs):
+                    status = "dirty_dirs"
+                elif self.ctx.head_commit and chunk.base_commit and not is_ancestor(chunk.base_commit, self.ctx.head_commit, project_root):
+                    status = "cross_branch"
+                elif changed or dirty:
+                    status = "warm"
+                else:
+                    status = "fresh"
+        if self._lookup_status_cache is not None:
+            self._lookup_status_cache[chunk.id] = status
+        return status
 
     def _mtime_status(self, chunk: ChunkRecord) -> str:
         current = self._capture_fingerprints(chunk.files)

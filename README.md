@@ -139,7 +139,7 @@ explore-cache config --agent cursor         # 创建 .cursor/mcp.json
 
 配置后**重启代理**并验证连接（如 Claude Code 用 `claude mcp list`）。
 
-Codex 推荐优先使用 `explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template` 一键安装 MCP + Skill，并生成 repo-local Plugin、marketplace entry 和 Desktop heartbeat 模板。Marketplace 只提升 Codex UI discoverability；heartbeat template 只辅助 Desktop wrap-up，不会自动创建 app automation。也可分步运行 `config --agent codex --global`、`config --agent codex --project .`、`config --agent codex-plugin --project . --marketplace`。可用 `explore-cache doctor --agent codex --project .` 诊断调用率低、approval 摩擦、Skill/Plugin 缺失和 session wrap-up 缺失；`explore_workflow` 是 `explore-workflow` 的兼容别名。
+Codex 推荐优先使用 `explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template` 一键安装 MCP + Skill，并生成 repo-local Plugin、marketplace entry 和 Desktop heartbeat 模板。Marketplace 只提升 Codex UI discoverability；heartbeat template 只辅助 Desktop wrap-up，不会自动创建 app automation。也可分步运行 `config --agent codex --global`、`config --agent codex --project .`、`config --agent codex-plugin --project . --marketplace`。可用 `explore-cache doctor --agent codex --project .` 诊断调用率低、approval 摩擦、Skill/Plugin 缺失、runtime MCP handshake 和 session wrap-up 缺失；`explore_workflow` 是 `explore-workflow` 的兼容别名。Codex 高频路径建议传 `lookup_mode=auto` 与 `response_mode=minimal`；heartbeat/wrap-up 可用 `response_mode=silent` 进一步降低噪音。
 
 ### Codex 平台矩阵
 
@@ -203,6 +203,7 @@ claude mcp list
 | `session-start` / `session-end` | 跟踪会话上下文 |
 | `session-summary` | 获取会话摘要 |
 | `status` | 缓存健康度和块数量 |
+| `maintenance` | 检查缓存健康度，可选择清理 missing chunk index |
 | `stats` | 访问模式和 freshness |
 | `invalidate` | 标记块过期或删除 |
 | `observe_and_maybe_write` | 自动管理会话生命周期 |

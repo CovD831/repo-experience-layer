@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -107,6 +108,43 @@ class ExploreCacheTests(unittest.TestCase):
             report = json.loads(cache.report("json"))
             self.assertEqual(report["chunks"], 0)
             self.assertIsNone(report["benchmark"])
+
+    def test_maintenance_reports_and_removes_missing_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            cache = ExploreCache(str(root))
+            cache.init()
+            result = cache.write("app", ["src/app.py"], summary="App code lives in src/app.py")
+            Path(result["path"]).unlink()
+
+            health = cache.maintenance()
+            self.assertEqual(health["missing_chunks"], [result["id"]])
+            self.assertEqual(health["actions"], [])
+
+            applied = cache.maintenance(apply=True)
+            self.assertEqual(applied["actions"][0]["action"], "remove_missing_chunks")
+            self.assertNotIn(result["id"], cache._load_index().chunks)
+
+    def test_maintenance_can_prune_old_ended_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = ExploreCache(str(root))
+            cache.init()
+            ended = cache.start_session("old ended")
+            cache.end_session(ended.session_id, no_cache=True)
+            active = cache.start_session("active")
+            old_path = root / "explore-cache" / "sessions" / f"{ended.session_id}.json"
+            old_time = 1
+            os.utime(old_path, (old_time, old_time))
+
+            result = cache.maintenance(apply=True, prune_sessions=True, max_session_age_seconds=0)
+
+            self.assertEqual(result["sessions_pruned"], 1)
+            self.assertFalse(old_path.exists())
+            self.assertTrue((root / "explore-cache" / "sessions" / f"{active.session_id}.json").exists())
+            self.assertEqual(result["session_counts"]["active"], 1)
 
     def test_deepseek_client_parses_usage(self):
         fake_response = {
@@ -316,6 +354,44 @@ class ExploreCacheTests(unittest.TestCase):
             suppressed_by = {item["suppressed_by"] for item in payload["suppressed_results"]}
             self.assertIn("conflict", suppressed_by)
 
+    def test_lookup_memoizes_chunk_body_and_status_within_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "memo.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("memo", ["src/memo.py"], tags=["memo"], summary="Memo behavior lives in src/memo.py")
+            original_read = cache._read_chunk_body
+            original_status = cache._freshness_status
+            read_counts = {}
+            status_counts = {}
+
+            def counted_read(chunk):
+                if cache._lookup_body_cache is None or chunk.id not in cache._lookup_body_cache:
+                    read_counts[chunk.id] = read_counts.get(chunk.id, 0) + 1
+                return original_read(chunk)
+
+            def counted_status(chunk):
+                if cache._lookup_status_cache is None or chunk.id not in cache._lookup_status_cache:
+                    status_counts[chunk.id] = status_counts.get(chunk.id, 0) + 1
+                return original_status(chunk)
+
+            with patch.object(cache, "_read_chunk_body", side_effect=counted_read), patch.object(cache, "_freshness_status", side_effect=counted_status):
+                payload = json.loads(cache.lookup("memo", output_format="json", detail_level=3))
+
+            chunk_id = payload["results"][0]["id"]
+            self.assertEqual(read_counts[chunk_id], 1)
+            self.assertEqual(status_counts[chunk_id], 1)
+            self.assertIsNone(cache._lookup_body_cache)
+            self.assertIsNone(cache._lookup_status_cache)
+
     def test_session_summary_and_observe_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -340,6 +416,29 @@ class ExploreCacheTests(unittest.TestCase):
             summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
             self.assertEqual(summary["session_id"], session.session_id)
             self.assertGreaterEqual(summary["events"], 1)
+
+    def test_session_summary_accumulates_lookup_saved_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "large.py").write_text(("def large():\n    return 'value'\n" * 400), encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.write("large feature", ["src/large.py"], tags=["large"], summary="Large feature lives in src/large.py")
+            session = cache.start_session("lookup savings", source="mcp")
+            cache.lookup("large feature", output_format="json", detail_level=1, session_id=session.session_id)
+
+            raw = cache._load_session(session.session_id)
+            lookup_events = [event for event in raw.events if event["type"] == "lookup"]
+            self.assertGreater(lookup_events[0]["payload"]["estimated_saved_tokens"], 0)
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertGreater(summary["estimated_saved_tokens"], 0)
 
     def test_session_event_collects_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -562,13 +661,15 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("explore-workflow", tools)
         self.assertIn("explore_workflow", tools)
         self.assertIn("doctor", tools)
-        required = {"task", "query", "session_id", "thread_id", "lifecycle_phase", "files", "summary", "auto_end"}
+        required = {"task", "query", "session_id", "thread_id", "lifecycle_phase", "files", "summary", "lookup_mode", "response_mode", "auto_end"}
         self.assertTrue(required.issubset(tools["explore-workflow"]["input"]))
         self.assertEqual(tools["explore-workflow"]["input"], tools["explore_workflow"]["input"])
         self.assertEqual(tools["doctor"]["input"]["agent"], "codex")
         self.assertIn("marketplace", tools["doctor"]["input"])
         self.assertIn("heartbeat_template", tools["doctor"]["input"])
         self.assertIn("codex-heartbeat-template", tools)
+        self.assertIn("maintenance", tools)
+        self.assertIn("prune_sessions", tools["maintenance"]["input"])
 
     def test_mcp_server_tools_list_and_call(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -591,6 +692,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("lookup", tool_names)
             self.assertIn("explore-workflow", tool_names)
             self.assertIn("explore_workflow", tool_names)
+            self.assertIn("maintenance", tool_names)
+            maintenance_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "maintenance")
+            self.assertIn("prune_sessions", maintenance_schema["inputSchema"]["properties"])
             called = server._handle(
                 {
                     "jsonrpc": "2.0",
@@ -787,6 +891,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(props, alias_props)
             self.assertIn("Canonical name", workflow_schema["description"])
             self.assertIn("Compatibility alias", alias_schema["description"])
+            self.assertIn("lookup_mode", props)
+            self.assertIn("response_mode", props)
+            self.assertIn("silent", props["response_mode"]["enum"])
 
             called = server._handle(
                 {
@@ -827,6 +934,100 @@ class ExploreCacheTests(unittest.TestCase):
             alias_payload = json.loads(alias_called["result"]["content"][0]["text"])
             self.assertEqual(alias_payload["thread_binding"]["state"], "created")
             self.assertIn("session_id", alias_payload)
+
+    def test_explore_workflow_auto_lookup_and_minimal_response(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "light.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            start = cache.observe_and_maybe_write(
+                task="light flow",
+                lookup_query="light",
+                thread_id="thread-light",
+                lifecycle_phase="task_start",
+                lookup_mode="auto",
+                response_mode="minimal",
+            )
+            self.assertEqual(start["lookup_mode"], "auto")
+            self.assertEqual(start["response_mode"], "minimal")
+            self.assertIn("lookup_hit", start)
+            self.assertNotIn("summary_payload", start)
+
+            observe = cache.observe_and_maybe_write(
+                task="light flow",
+                lookup_query="light",
+                thread_id="thread-light",
+                lifecycle_phase="observe",
+                events=[{"type": "read_file", "payload": {"path": "src/light.py"}}],
+                lookup_mode="auto",
+                response_mode="minimal",
+            )
+            self.assertIsNone(observe.get("lookup_hit"))
+            summary = json.loads(cache.session_summary(start["session_id"], output_format="json"))
+            self.assertEqual(summary["lookup_count"], 1)
+
+    def test_explore_workflow_silent_response_stays_tiny_without_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "silent.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            start = cache.observe_and_maybe_write(
+                task="silent flow",
+                thread_id="thread-silent",
+                lifecycle_phase="task_start",
+                lookup_mode="never",
+                response_mode="silent",
+            )
+            self.assertEqual(set(start), {"session_id", "status", "response_mode"})
+            self.assertEqual(start["response_mode"], "silent")
+
+            wrap = cache.observe_and_maybe_write(
+                thread_id="thread-silent",
+                lifecycle_phase="wrap_up",
+                auto_end=True,
+                no_cache=True,
+                lookup_mode="auto",
+                response_mode="silent",
+            )
+            self.assertEqual(set(wrap), {"session_id", "status", "response_mode"})
+            self.assertEqual(wrap["status"], "ended")
+
+    def test_explore_workflow_silent_response_surfaces_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "silent.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.observe_and_maybe_write(
+                task="silent write",
+                events=[{"type": "read_file", "payload": {"path": "src/silent.py"}}],
+                summary="Silent write flow lives in src/silent.py",
+                auto_end=True,
+                lookup_mode="never",
+                response_mode="silent",
+            )
+            self.assertIn("write_decision", result)
+            self.assertIn(result["write_decision"]["decision"], {"written", "updated"})
 
     def test_codex_config_instructions_document_explicit_thread_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1016,6 +1217,9 @@ class ExploreCacheTests(unittest.TestCase):
         plugin_skill_text = Path("explore_cache/assets/plugins/explore-cache/skills/explore-cache/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("call the `explore-workflow` MCP tool first", skill_text)
         self.assertIn("read 2+ meaningful files", skill_text)
+        self.assertIn("lookup_mode", skill_text)
+        self.assertIn("response_mode", skill_text)
+        self.assertIn("response_mode: silent", skill_text)
         self.assertIn("silently continue", skill_text)
         self.assertIn("explore_workflow", skill_text)
         self.assertEqual(skill_text, plugin_skill_text)
@@ -1027,10 +1231,15 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("--marketplace", readme)
         self.assertIn("--heartbeat-template", readme)
         self.assertIn("explore_workflow", readme)
+        self.assertIn("lookup_mode=auto", readme)
+        self.assertIn("response_mode=silent", readme)
+        self.assertIn("maintenance", readme)
         self.assertIn("install-codex", codex_doc)
         self.assertIn("Marketplace", codex_doc)
         self.assertIn("Heartbeat template", codex_doc)
         self.assertIn("compatibility alias", codex_doc)
+        self.assertIn("runtime readiness", codex_doc)
+        self.assertIn("response_mode=silent", codex_doc)
 
     def test_codex_config_generation_writes_skill(self):
         with tempfile.TemporaryDirectory() as tmp_project:
@@ -1165,10 +1374,13 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("Explore Cache Codex Heartbeat Template", text_output)
             self.assertIn("wrap_up", text_output)
             self.assertIn("auto_end=true", text_output)
+            self.assertIn("response_mode=silent", text_output)
             self.assertIn("thread", text_output)
             self.assertEqual(json_output["name"], "Explore Cache silent wrap-up")
             self.assertIn("wrap_up", json_output["prompt"])
             self.assertIn("auto_end=true", json_output["prompt"])
+            self.assertIn("lookup_mode=auto", json_output["prompt"])
+            self.assertIn("response_mode=silent", json_output["prompt"])
 
     def test_install_codex_heartbeat_template_writes_project_file(self):
         with tempfile.TemporaryDirectory() as tmp_project:
@@ -1215,9 +1427,32 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("marketplace_ready", payload["metrics"])
             self.assertIn("heartbeat_template_ready", payload["metrics"])
             self.assertIn("approval_locations_count", payload["metrics"])
+            self.assertIn("runtime_ready", payload["metrics"])
             rendered = format_doctor(payload, "text")
             self.assertIn("Integration score", rendered)
+            self.assertIn("Runtime:", rendered)
             self.assertIn("approval_friction", rendered)
+
+    def test_codex_doctor_runtime_ready_without_global_config_recommendation(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            config_dir = home / ".codex"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "config.toml").write_text('model = "gpt-5"\n', encoding="utf-8")
+            runtime_checks = {
+                "command_path": {"status": "ok", "command": "explore-cache-mcp", "path": "/bin/explore-cache-mcp"},
+                "stdio_handshake": {"status": "ok", "command": "explore-cache-mcp --project <project>", "tool_count": 12},
+            }
+
+            with patch("pathlib.Path.home", return_value=home), patch("explore_cache.config._codex_runtime_checks", return_value=runtime_checks):
+                payload = doctor_codex(str(project))
+
+            self.assertEqual(payload["checks"]["mcp_server"]["status"], "missing")
+            self.assertTrue(payload["metrics"]["runtime_ready"])
+            joined = "\n".join(payload["recommendations"])
+            self.assertIn("Runtime MCP is available now", joined)
+            self.assertNotIn("to install the MCP server.", joined)
 
     def test_codex_doctor_reports_global_and_project_approval_locations(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:

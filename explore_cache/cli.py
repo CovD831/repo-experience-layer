@@ -45,6 +45,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--list", action="store_true")
     p.add_argument("--show")
 
+    p = sub.add_parser("maintenance")
+    p.add_argument("--project", default=".")
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--prune-sessions", action="store_true")
+    p.add_argument("--max-session-age-seconds", type=int, default=86400)
+    p.add_argument("--include-dirty", action="store_true", help="Report intent to include dirty chunks; dirty chunks are still not modified")
+    p.add_argument("--format", choices=["text", "json"], default="text")
+
     p = sub.add_parser("stats")
     p.add_argument("--project", default=".")
     p.add_argument("--format", choices=["text", "json"], default="text")
@@ -105,6 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tags", nargs="*")
     p.add_argument("--summary")
     p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
+    p.add_argument("--lookup-mode", choices=["always", "auto", "never"], default="always")
+    p.add_argument("--response-mode", choices=["silent", "minimal", "summary", "debug"], default="summary")
     p.add_argument("--auto-end", action="store_true")
     p.add_argument("--no-cache", action="store_true")
 
@@ -278,6 +288,17 @@ def main(argv: list[str] | None = None) -> int:
             )
     elif args.command == "status":
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
+    elif args.command == "maintenance":
+        result = cache.maintenance(
+            apply=args.apply,
+            prune_sessions=args.prune_sessions,
+            max_session_age_seconds=args.max_session_age_seconds,
+            missing_only=not args.include_dirty,
+        )
+        if args.format == "json":
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            sys.stdout.write(format_maintenance(result))
     elif args.command == "stats":
         sys.stdout.write(cache.stats(args.format))
     elif args.command == "report":
@@ -331,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
             summary=args.summary,
             lookup_query=args.lookup_query,
             feedback_level=args.feedback_level,
+            lookup_mode=args.lookup_mode,
+            response_mode=args.response_mode,
             auto_end=args.auto_end,
             no_cache=args.no_cache,
         )
@@ -409,6 +432,8 @@ def tools_manifest() -> dict:
         "tags": "string[]",
         "summary": "string",
         "feedback_level": "quiet|verbose|off",
+        "lookup_mode": "always|auto|never",
+        "response_mode": "silent|minimal|summary|debug",
         "auto_end": "boolean",
         "no_cache": "boolean",
     }
@@ -420,9 +445,10 @@ def tools_manifest() -> dict:
             {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean", "marketplace": "boolean", "heartbeat_template": "boolean"}},
             {"name": "codex-heartbeat-template", "description": "Render Codex Desktop heartbeat template", "input": {"project": "string", "format": "text|json"}},
             {"name": "session-summary", "input": {"session_id": "string"}},
-            {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "auto_end": "boolean"}},
+            {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "lookup_mode": "always|auto|never", "response_mode": "silent|minimal|summary|debug", "auto_end": "boolean"}},
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},
             {"name": "status", "input": {"show": "string", "list": "boolean", "rebuild_index": "boolean"}},
+            {"name": "maintenance", "input": {"apply": "boolean", "prune_sessions": "boolean", "max_session_age_seconds": "integer", "missing_only": "boolean", "format": "text|json"}},
             {"name": "stats", "input": {"format": "text|json"}},
             {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
@@ -432,6 +458,27 @@ def tools_manifest() -> dict:
             {"name": "session-show", "input": {"session_id": "string"}},
         ]
     }
+
+
+def format_maintenance(payload: dict) -> str:
+    lines = [
+        "Explore Cache maintenance",
+        f"project: {payload['project']}",
+        f"apply: {payload['apply']}",
+        f"status_counts: {json.dumps(payload['status_counts'], ensure_ascii=False, sort_keys=True)}",
+        f"missing_chunks: {len(payload['missing_chunks'])}",
+        f"dirty_chunks: {len(payload['dirty_chunks'])}",
+        f"session_counts: {json.dumps(payload.get('session_counts', {}), ensure_ascii=False, sort_keys=True)}",
+        f"sessions_pruned: {payload.get('sessions_pruned', 0)}",
+    ]
+    if payload.get("actions"):
+        lines.append("actions:")
+        for action in payload["actions"]:
+            lines.append(f"- {action['action']}: {action['count']}")
+    lines.append("recommendations:")
+    for item in payload.get("recommendations", []):
+        lines.append(f"- {item}")
+    return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":

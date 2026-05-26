@@ -48,6 +48,7 @@ class ExploreCacheMCPServer:
             "lookup": self._tool_lookup,
             "write": self._tool_write,
             "status": self._tool_status,
+            "maintenance": self._tool_maintenance,
             "invalidate": self._tool_invalidate,
             "session-start": self._tool_session_start,
             "session-event": self._tool_session_event,
@@ -238,6 +239,14 @@ class ExploreCacheMCPServer:
         rebuild_index = self._optional_bool(arguments, "rebuild_index", False)
         return self.cache.status(show, list_only, rebuild_index)
 
+    def _tool_maintenance(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return self.cache.maintenance(
+            apply=self._optional_bool(arguments, "apply", False),
+            prune_sessions=self._optional_bool(arguments, "prune_sessions", False),
+            max_session_age_seconds=self._optional_int(arguments, "max_session_age_seconds", 86400),
+            missing_only=self._optional_bool(arguments, "missing_only", True),
+        )
+
     def _tool_invalidate(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return self.cache.invalidate(
             self._optional_bool(arguments, "all", False),
@@ -304,6 +313,8 @@ class ExploreCacheMCPServer:
             feedback_level=self._optional_str(arguments, "feedback_level", "quiet"),
             auto_end=self._optional_bool(arguments, "auto_end", False),
             no_cache=self._optional_bool(arguments, "no_cache", False),
+            lookup_mode=self._optional_str(arguments, "lookup_mode", "always"),
+            response_mode=self._optional_str(arguments, "response_mode", "summary"),
         )
 
     def _tool_explore_workflow(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -340,6 +351,8 @@ class ExploreCacheMCPServer:
             feedback_level=self._optional_str(arguments, "feedback_level", "quiet"),
             auto_end=auto_end,
             no_cache=self._optional_bool(arguments, "no_cache", False),
+            lookup_mode=self._optional_str(arguments, "lookup_mode", "always"),
+            response_mode=self._optional_str(arguments, "response_mode", "summary"),
         )
 
     def _explore_workflow_schema(self, name: str, description: str) -> dict[str, Any]:
@@ -359,6 +372,8 @@ class ExploreCacheMCPServer:
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "summary": {"type": "string"},
                     "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
+                    "lookup_mode": {"type": "string", "enum": ["always", "auto", "never"]},
+                    "response_mode": {"type": "string", "enum": ["silent", "minimal", "summary", "debug"]},
                     "auto_end": {"type": "boolean"},
                     "no_cache": {"type": "boolean"},
                 },
@@ -438,6 +453,19 @@ class ExploreCacheMCPServer:
                         "show": {"type": "string"},
                         "list": {"type": "boolean"},
                         "rebuild_index": {"type": "boolean"},
+                    },
+                },
+            },
+            {
+                "name": "maintenance",
+                "description": "Inspect cache health and optionally remove missing chunk records from the index.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "apply": {"type": "boolean"},
+                        "prune_sessions": {"type": "boolean"},
+                        "max_session_age_seconds": {"type": "integer", "minimum": 0},
+                        "missing_only": {"type": "boolean"},
                     },
                 },
             },
@@ -536,6 +564,8 @@ class ExploreCacheMCPServer:
                         "summary": {"type": "string"},
                         "lookup_query": {"type": "string"},
                         "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
+                        "lookup_mode": {"type": "string", "enum": ["always", "auto", "never"]},
+                        "response_mode": {"type": "string", "enum": ["silent", "minimal", "summary", "debug"]},
                         "auto_end": {"type": "boolean"},
                         "no_cache": {"type": "boolean"},
                     },

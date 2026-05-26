@@ -58,13 +58,19 @@ The MCP server owns the thread binding in `explore-cache/thread_index.json`, reu
 
 Recommended behavior:
 
-1. At task start, call `explore-workflow` with `thread_id`, `lifecycle_phase=task_start`, and the task or lookup query before reading code.
-2. During work, call `explore-workflow` with the same `thread_id` and `lifecycle_phase=observe` while accumulating `events`, `files`, and an optional summary.
-3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call `explore-workflow` with the same `thread_id` and `lifecycle_phase=wrap_up`.
+1. At task start, call `explore-workflow` with `thread_id`, `lifecycle_phase=task_start`, `lookup_mode=auto`, `response_mode=minimal`, and the task or lookup query before reading code.
+2. During work, call `explore-workflow` with the same `thread_id`, `lifecycle_phase=observe`, `lookup_mode=auto`, and `response_mode=minimal` while accumulating `events`, `files`, and an optional summary.
+3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call `explore-workflow` with the same `thread_id`, `lifecycle_phase=wrap_up`, `lookup_mode=auto`, `response_mode=silent`, and `auto_end=true`.
 4. If the cache hit or auto-write is useful, show only a subtle one-line value hint with the estimated token savings for this session.
 
 Codex Desktop should treat heartbeat as a silent best-effort orchestration layer. It should not replace agent judgment or force cache writes when evidence is weak.
 Users should not need to maintain `thread_index` manually. Desktop only passes `thread_id` and lifecycle phase; the server handles session reuse, stale-binding recovery, and silent wrap-up.
+
+## Health and diagnostics
+
+`explore-cache doctor --agent codex --project .` checks both static setup and runtime readiness: global Codex config, project Skill, repo plugin, approval friction, `explore-cache-mcp` availability, and a direct stdio handshake when the command is on PATH.
+
+`explore-cache maintenance --project .` reports cache freshness health. Run `explore-cache maintenance --project . --apply` to remove missing chunk records from the index; dirty chunks are reported but not automatically invalidated.
 
 ## Codex CLI
 
