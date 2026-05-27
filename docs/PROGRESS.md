@@ -67,5 +67,8 @@
   - [x] sync import/status 展示 source summary、reference sources、recent conflicts 和可复制 import command
   - [x] report observability 增加 source_summary，统计 workspace/reference source roots、chunks、leaves、files
   - [x] viewer 增加 Source Roots、Sync、Recent sync conflicts 和 `/api/sync`
-- [ ] Big Update 15: Auditability & Change Ledger
+- [x] Big Update 15: Auditability & Change Ledger
+  - [x] quality apply、sync import、maintenance preview/apply 写入轻量 `ledger.jsonl`
+  - [x] report、viewer、CLI、MCP 可查看最近 ledger entries
+  - [x] ledger metadata 过滤敏感路径和 token/secret/password/credential 字段
 - [ ] Big Update 16: Scale & Performance Guardrails

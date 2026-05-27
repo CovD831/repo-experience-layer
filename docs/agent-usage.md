@@ -59,6 +59,8 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 
 需要限定来源时，lookup/search 可传 `source_kind` / `source_root`：例如只查参考上下文用 `--source-kind reference --source-root reference_repos/name`，只查当前项目用 `--source-kind workspace`。不传时保持跨来源默认检索。
 
+维护审计可用 `explore-cache ledger --project . --format text` 查看。它记录 quality apply、sync import、maintenance preview/apply 的最近动作，只保存精简 metadata，不保存源码正文或 transcript。
+
 ## Claude Code
 
 Claude Code 是最自动的路径。SessionStart、Stop、SessionEnd hooks 可以从 transcript 中提取读过的文件，并在探索足够有价值时自动写入缓存。

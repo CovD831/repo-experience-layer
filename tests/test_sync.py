@@ -145,6 +145,10 @@ class TestImport:
             )
             assert result["imported"] >= 1
             assert result["source_counts"]["reference:reference_repos/auth-lib"] >= 1
+            ledger = cache_b.ledger(output_format="dict")
+            assert ledger["entries"][-1]["action"] == "sync_import"
+            assert ledger["entries"][-1]["status"] == "applied"
+            assert ledger["entries"][-1]["metadata"]["source_kind"] == "reference"
             assert result["source_summary"] == {
                 "source_kind": "reference",
                 "source_root": "reference_repos/auth-lib",

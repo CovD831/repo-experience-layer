@@ -390,6 +390,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(result["status"], "previewed")
             self.assertFalse(result["metadata"]["mutated"])
             self.assertEqual(cache._load_session(session.session_id).status, "active")
+            ledger = cache.ledger(output_format="dict")
+            self.assertEqual(ledger["entries"][-1]["action"], "quality_apply")
+            self.assertEqual(ledger["entries"][-1]["status"], "previewed")
 
     def test_maintenance_reports_and_removes_missing_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -404,10 +407,22 @@ class ExploreCacheTests(unittest.TestCase):
             health = cache.maintenance()
             self.assertEqual(health["missing_chunks"], [result["id"]])
             self.assertEqual(health["actions"], [])
+            self.assertEqual(cache.ledger(output_format="dict")["entries"][-1]["status"], "previewed")
 
             applied = cache.maintenance(apply=True)
             self.assertEqual(applied["actions"][0]["action"], "remove_missing_chunks")
             self.assertNotIn(result["id"], cache._load_index().chunks)
+            self.assertEqual(cache.ledger(output_format="dict")["entries"][-1]["status"], "applied")
+
+            cache._record_ledger(
+                action="test",
+                status="previewed",
+                summary="Sensitive payload should be filtered",
+                metadata={"path": ".env", "api_key": "secret"},
+            )
+            entry = cache.ledger(output_format="dict")["entries"][-1]
+            self.assertEqual(entry["metadata"]["path"], "[SENSITIVE_PATH]")
+            self.assertEqual(entry["metadata"]["api_key"], "[REDACTED]")
 
     def test_maintenance_can_prune_old_ended_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1335,6 +1350,11 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(sync_type, "application/json; charset=utf-8")
             self.assertIn("source_counts", json.loads(sync_body))
 
+            ledger_body, ledger_type, ledger_status = viewer_payload(cache, "/api/ledger")
+            self.assertEqual(ledger_status, 200)
+            self.assertEqual(ledger_type, "application/json; charset=utf-8")
+            self.assertIn("entries", json.loads(ledger_body))
+
             detail_body, _content_type, detail_status = viewer_payload(cache, f"/api/chunks/{chunk['id']}")
             self.assertEqual(detail_status, 200)
             self.assertEqual(json.loads(detail_body)["chunks"][0]["citation_uri"], f"explore-cache://chunk/{chunk['id']}")
@@ -1346,6 +1366,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("Observability", html)
             self.assertIn("Source Roots", html)
             self.assertIn("/api/sync", html)
+            self.assertIn("/api/ledger", html)
             self.assertIn("Auto-read", html)
             self.assertIn("/api/quality", html)
             self.assertIn("Quality Actions", html)
@@ -1370,6 +1391,11 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertEqual(graph_args.command, "graph")
         self.assertEqual(graph_args.action, "symbols")
         self.assertEqual(graph_args.query, "ExploreCache")
+
+        ledger_args = build_parser().parse_args(["ledger", "--project", ".", "--limit", "5", "--format", "text"])
+        self.assertEqual(ledger_args.command, "ledger")
+        self.assertEqual(ledger_args.limit, 5)
+        self.assertEqual(ledger_args.format, "text")
 
     def test_explore_workflow_thread_binding_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1485,6 +1511,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("report", tool_names)
             self.assertIn("quality-plan", tool_names)
             self.assertIn("quality-apply", tool_names)
+            self.assertIn("ledger", tool_names)
             lookup_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "lookup")
             search_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "search")
             self.assertIn("source_kind", lookup_schema["inputSchema"]["properties"])
@@ -1526,6 +1553,7 @@ class ExploreCacheTests(unittest.TestCase):
             )
             report_payload = json.loads(report_called["result"]["content"][0]["text"])
             self.assertIn("observability", report_payload)
+            self.assertIn("ledger", report_payload)
 
             quality_plan_called = server._handle(
                 {
@@ -1548,6 +1576,17 @@ class ExploreCacheTests(unittest.TestCase):
             )
             quality_apply_payload = json.loads(quality_apply_called["result"]["content"][0]["text"])
             self.assertIn("results", quality_apply_payload)
+
+            ledger_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 24,
+                    "params": {"name": "ledger", "arguments": {"format": "json"}},
+                }
+            )
+            ledger_payload = json.loads(ledger_called["result"]["content"][0]["text"])
+            self.assertIn("entries", ledger_payload)
 
             called = server._handle(
                 {

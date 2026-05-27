@@ -28,6 +28,8 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
         return cache.quality_plan(output_format="json"), "application/json; charset=utf-8", 200
     if route == "/api/sync":
         return _json(cache.sync_status()), "application/json; charset=utf-8", 200
+    if route == "/api/ledger":
+        return cache.ledger(output_format="json"), "application/json; charset=utf-8", 200
     if route == "/api/chunks":
         return _json(_chunk_list(cache)), "application/json; charset=utf-8", 200
     if route.startswith("/api/chunks/"):
@@ -120,6 +122,7 @@ def _render_home(cache: ExploreCache) -> str:
     summary = observability.get("summary", {})
     source_summary = observability.get("source_summary", {})
     sync_status = cache.sync_status()
+    ledger = cache.ledger(limit=10, output_format="dict")
     cards = [
         ("Effectiveness", f"trust={_report_section(cache, 'effectiveness').get('summary', {}).get('cache_trust', 'unknown')}"),
         ("Auto-read", f"hit_rate={summary.get('auto_read_hit_rate', 0):.3f}"),
@@ -165,6 +168,11 @@ def _render_home(cache: ExploreCache) -> str:
         f"{_escape(conflict.get('reason', 'conflict'))} {_escape(conflict.get('path', ''))}</li>"
         for conflict in sync_status.get("recent_conflicts", [])[:10]
     ) or "<li>none</li>"
+    ledger_items = "\n".join(
+        f"<li><code>{_escape(entry.get('action', 'unknown'))}</code> "
+        f"[{_escape(entry.get('status', 'unknown'))}] {_escape(entry.get('summary', ''))}</li>"
+        for entry in ledger.get("entries", [])[:10]
+    ) or "<li>none</li>"
     session_items = "\n".join(
         f"<li><code>{_escape(session['session_id'])}</code> [{_escape(session['status'])}] "
         f"{_escape(session['task'])}</li>"
@@ -197,6 +205,8 @@ def _render_home(cache: ExploreCache) -> str:
   <ul>{sync_items}</ul>
   <h3>Recent sync conflicts</h3>
   <ul>{conflict_items}</ul>
+  <h2>Ledger</h2>
+  <ul>{ledger_items}</ul>
   <h2>Chunks</h2>
   <ul>{chunk_items}</ul>
   <h2>Sessions</h2>
@@ -210,6 +220,7 @@ def _render_home(cache: ExploreCache) -> str:
     <li><code>/api/graph</code></li>
     <li><code>/api/actions</code></li>
     <li><code>/api/sync</code></li>
+    <li><code>/api/ledger</code></li>
     <li><code>/api/chunks</code></li>
     <li><code>/api/sessions</code></li>
     <li><code>/api/relations</code></li>

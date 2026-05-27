@@ -123,6 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
     qp.add_argument("--max-actions", type=int, default=50)
     qp.add_argument("--format", choices=["json", "text"], default="json")
 
+    p = sub.add_parser("ledger")
+    p.add_argument("--project", default=".")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--format", choices=["json", "text"], default="json")
+
     p = sub.add_parser("invalidate")
     p.add_argument("--project", default=".")
     p.add_argument("--all", action="store_true", dest="all_")
@@ -438,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "apply":
             kinds = [kind.strip() for kind in args.kinds.split(",") if kind.strip()]
             sys.stdout.write(cache.quality_apply(kinds=kinds, max_actions=args.max_actions, output_format=args.format))
+    elif args.command == "ledger":
+        sys.stdout.write(cache.ledger(limit=args.limit, output_format=args.format))
     elif args.command == "invalidate":
         result = cache.invalidate(args.all_, args.dir, args.tag, args.chunk, args.delete)
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -584,6 +591,7 @@ def tools_manifest() -> dict:
             {"name": "stats", "input": {"format": "text|json"}},
             {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
             {"name": "quality", "input": {"action": "plan|apply", "kinds": "string", "max_actions": "integer", "format": "json|text"}},
+            {"name": "ledger", "input": {"limit": "integer", "format": "json|text"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
             {"name": "session-start", "input": {"task": "string", "agent_role": "string", "parent_session_id": "string", "source": "string"}},
             {"name": "session-event", "input": {"session_id": "string", "type": "string", "payload": "json"}},

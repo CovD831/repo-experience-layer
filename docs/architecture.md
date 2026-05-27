@@ -66,7 +66,9 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 `quality plan` 在 observability 基础上生成维护建议；relation candidates 会先排序、限额、附带 suggested relation 与 evidence，减少宽泛 shared tag/dir 噪音。`quality apply` 只执行低风险动作：刷新指定 code graph、创建 pending relation、生成 session cleanup preview。duplicate leaf、stale chunk、真实 session 清理和 relation verdict 都只给建议，不自动删除、合并、清理或裁决。
 
-`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability/effectiveness cards、quality actions、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/effectiveness`、`/api/quality`、`/api/graph`、`/api/actions`。Viewer 不作为默认后台服务，也不修改缓存数据。
+维护动作会写入轻量 `ledger.jsonl`：`quality apply`、`sync import`、`maintenance` preview/apply 记录 action、status、summary 和精简 metadata。ledger 不保存 chunk 正文或 transcript，metadata 会过滤敏感路径和 token/secret/password/credential 字段。report、viewer、CLI 和 MCP 都可以查看最近 ledger entries。
+
+`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability/effectiveness cards、quality actions、source roots、sync、ledger、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/effectiveness`、`/api/quality`、`/api/graph`、`/api/actions`、`/api/sync`、`/api/ledger`。Viewer 不作为默认后台服务，也不修改缓存数据。
 
 ## Codex Desktop lifecycle
 

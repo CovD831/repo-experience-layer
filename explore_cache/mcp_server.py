@@ -55,6 +55,7 @@ class ExploreCacheMCPServer:
             "report": self._tool_report,
             "quality-plan": self._tool_quality_plan,
             "quality-apply": self._tool_quality_apply,
+            "ledger": self._tool_ledger,
             "maintenance": self._tool_maintenance,
             "invalidate": self._tool_invalidate,
             "session-start": self._tool_session_start,
@@ -326,6 +327,15 @@ class ExploreCacheMCPServer:
         return self.cache.quality_apply(
             kinds=self._optional_string_list(arguments, "kinds"),
             max_actions=self._optional_int(arguments, "max_actions", 50),
+            output_format=output_format,
+        )
+
+    def _tool_ledger(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "ledger.format must be 'json' or 'text'")
+        return self.cache.ledger(
+            limit=self._optional_int(arguments, "limit", 50),
             output_format=output_format,
         )
 
@@ -666,6 +676,17 @@ class ExploreCacheMCPServer:
                     "properties": {
                         "kinds": {"type": "array", "items": {"type": "string"}},
                         "max_actions": {"type": "integer", "minimum": 1},
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                },
+            },
+            {
+                "name": "ledger",
+                "description": "View recent audit ledger entries for maintenance, sync import, and quality apply actions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "minimum": 1},
                         "format": {"type": "string", "enum": ["json", "text"]},
                     },
                 },

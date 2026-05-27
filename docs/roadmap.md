@@ -120,9 +120,9 @@ Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：
 
 ### Big Update 15：Auditability & Change Ledger
 
-- 为 quality apply、sync import、maintenance preview 记录轻量操作 ledger。
-- report/viewer 展示最近维护动作和风险边界。
-- 验收：所有自动低风险动作都有可追踪记录，仍不替 agent 做裁决。
+- [x] 为 quality apply、sync import、maintenance preview 记录轻量操作 ledger。
+- [x] report/viewer/CLI/MCP 展示最近维护动作和风险边界。
+- [x] 验收：所有自动低风险动作都有可追踪记录，仍不替 agent 做裁决。
 
 ### Big Update 16：Scale & Performance Guardrails
 

@@ -112,6 +112,7 @@ class ExploreCache:
         self.lock_path = self.cache_dir / ".lock"
         self.sessions_dir = self.cache_dir / "sessions"
         self.thread_index_path = self.cache_dir / "thread_index.json"
+        self.ledger_path = self.cache_dir / "ledger.jsonl"
         self.ctx = git_context(str(self.project_root))
         self.relations = RelationStore(self.cache_dir)
         self.sqlite = self._init_sqlite()
@@ -951,7 +952,7 @@ class ExploreCache:
         if not recommendations:
             recommendations.append("Cache health looks clean.")
 
-        return {
+        payload = {
             "project": str(self.project_root),
             "apply": apply,
             "prune_sessions": prune_sessions,
@@ -965,6 +966,19 @@ class ExploreCache:
             "actions": actions,
             "recommendations": recommendations,
         }
+        self._record_ledger(
+            action="maintenance",
+            status="applied" if apply else "previewed",
+            summary="Cache maintenance apply" if apply else "Cache maintenance preview",
+            metadata={
+                "missing_chunks": len(missing_chunks),
+                "dirty_chunks": len(dirty_chunks),
+                "sessions_pruned": sessions_pruned,
+                "actions": [item.get("action") for item in actions],
+                "prune_sessions": prune_sessions,
+            },
+        )
+        return payload
 
     def _session_counts(self) -> dict[str, int]:
         counts = {"total": 0, "active": 0, "ended": 0, "other": 0}
@@ -995,6 +1009,83 @@ class ExploreCache:
             except (OSError, json.JSONDecodeError):
                 pass
         return removed
+
+    def _record_ledger(
+        self,
+        *,
+        action: str,
+        status: str,
+        summary: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.init()
+        entry = {
+            "id": str(uuid.uuid4()),
+            "ts": _now(),
+            "project": str(self.project_root),
+            "action": action,
+            "status": status,
+            "summary": sanitize_summary(summary, max_chars=240),
+            "metadata": self._sanitize_ledger_metadata(metadata or {}),
+        }
+        with file_lock(self.lock_path):
+            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.ledger_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+        return entry
+
+    def _sanitize_ledger_metadata(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            cleaned: dict[str, Any] = {}
+            for key, item in value.items():
+                key_text = str(key)
+                if any(token in key_text.lower() for token in ("token", "secret", "password", "credential", "api_key")):
+                    cleaned[key_text] = "[REDACTED]"
+                else:
+                    cleaned[key_text] = self._sanitize_ledger_metadata(item)
+            return cleaned
+        if isinstance(value, list):
+            return [self._sanitize_ledger_metadata(item) for item in value[:50]]
+        if isinstance(value, tuple):
+            return [self._sanitize_ledger_metadata(item) for item in list(value)[:50]]
+        if isinstance(value, str):
+            if is_sensitive_path(value):
+                return "[SENSITIVE_PATH]"
+            return sanitize_summary(value, max_chars=240)
+        return value
+
+    def ledger(self, *, limit: int = 50, output_format: str = "json") -> Any:
+        entries: list[dict[str, Any]] = []
+        if self.ledger_path.exists():
+            try:
+                lines = self.ledger_path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                lines = []
+            for line in lines[-max(1, limit):]:
+                try:
+                    payload = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(payload, dict):
+                    entries.append(payload)
+        payload = {
+            "project": str(self.project_root),
+            "limit": limit,
+            "entries": entries,
+            "count": len(entries),
+        }
+        if output_format == "dict":
+            return payload
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        lines = [
+            f"project: {payload['project']}",
+            f"count: {payload['count']}",
+            "entries:",
+        ]
+        for entry in entries:
+            lines.append(f"- {entry.get('ts')} {entry.get('action')} {entry.get('status')}: {entry.get('summary')}")
+        return "\n".join(lines) + "\n"
 
     def stats(self, output_format: str = "text") -> str:
         index = self._load_index()
@@ -1172,6 +1263,7 @@ class ExploreCache:
             relation_candidate_count=len(self.relations.scan_candidates(self, max_insert=50, apply=False)),
         )
         payload["effectiveness"] = self._effectiveness_report(index=index, observability=payload["observability"])
+        payload["ledger"] = self.ledger(limit=20, output_format="dict")
 
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -1631,6 +1723,21 @@ class ExploreCache:
             "failed": failed,
             "results": results,
         }
+        ledger_status = "applied" if applied else ("previewed" if previewed else ("failed" if failed else "skipped"))
+        self._record_ledger(
+            action="quality_apply",
+            status=ledger_status,
+            summary="Applied low-risk quality actions",
+            metadata={
+                "requested_kinds": requested_kinds,
+                "max_actions": max_actions,
+                "applied": applied,
+                "previewed": previewed,
+                "skipped": skipped,
+                "failed": failed,
+                "result_kinds": sorted({str(result.get("kind")) for result in results if result.get("kind")}),
+            },
+        )
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         lines = [
@@ -5274,6 +5381,19 @@ class ExploreCache:
         result = self.sync.import_chunks(Path(source_dir), source_kind=source_kind, source_root=source_root)
         if result.get("imported"):
             self._sync_sqlite_from_index(self._load_index())
+        self._record_ledger(
+            action="sync_import",
+            status="applied" if result.get("imported") else ("conflict" if result.get("conflicts") else "skipped"),
+            summary="Imported sync context",
+            metadata={
+                "source_dir": source_dir,
+                "source_kind": source_kind,
+                "source_root": source_root,
+                "imported": result.get("imported", 0),
+                "skipped": result.get("skipped", 0),
+                "conflict_count": result.get("conflict_count", len(result.get("conflicts") or [])),
+            },
+        )
         return result
 
     def sync_status(self) -> dict[str, Any]:
