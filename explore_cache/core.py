@@ -457,6 +457,7 @@ class ExploreCache:
                             "suppressed_by": None,
                             "summary": self._chunk_summary(chunk),
                             "reason": self._chunk_reason(chunk, query, status),
+                            "source_scopes": self._chunk_source_scopes(chunk),
                             "citation_uri": self._chunk_citation_uri(chunk.id),
                             **self._chunk_dirty_metadata(chunk),
                             "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
@@ -4805,6 +4806,15 @@ class ExploreCache:
             payload["score"] = score
         return payload
 
+    def _chunk_source_scopes(self, chunk: ChunkRecord) -> list[dict[str, str]]:
+        scopes: set[tuple[str, str]] = set()
+        for leaf in chunk.leaves:
+            scopes.add((leaf.source_kind or "workspace", leaf.source_root or "."))
+        if not scopes:
+            source_kind, source_root = self._source_scope_for_files(chunk.files)
+            scopes.add((source_kind, source_root))
+        return [{"source_kind": kind, "source_root": root} for kind, root in sorted(scopes)]
+
     def _leaf_hits_for_query(
         self,
         query: str,
@@ -5040,9 +5050,18 @@ class ExploreCache:
         index = self._load_index()
         return self.sync.export(index.chunks, project_root=self.project_root)
 
-    def sync_import(self, source_dir: str) -> dict[str, Any]:
+    def sync_import(
+        self,
+        source_dir: str,
+        *,
+        source_kind: str = "workspace",
+        source_root: str | None = None,
+    ) -> dict[str, Any]:
         """Import chunks from an exported sync directory."""
-        return self.sync.import_chunks(Path(source_dir))
+        result = self.sync.import_chunks(Path(source_dir), source_kind=source_kind, source_root=source_root)
+        if result.get("imported"):
+            self._sync_sqlite_from_index(self._load_index())
+        return result
 
     def sync_status(self) -> dict[str, Any]:
         """Return sync status."""

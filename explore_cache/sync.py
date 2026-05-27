@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .storage import load_json
-from .storage.legacy import ChunkRecord
+from .storage import atomic_write_json, iso_now, load_json, markdown_frontmatter, parse_markdown_frontmatter
+from .storage.legacy import ChunkRecord, IndexData
 
 
 @dataclass
@@ -23,6 +23,8 @@ class ChunkEntry:
     updated_at: str
     files_count: int
     tags: list[str] = field(default_factory=list)
+    source_kind: str = "workspace"
+    source_root: str = "."
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +33,8 @@ class ChunkEntry:
             "updated_at": self.updated_at,
             "files_count": self.files_count,
             "tags": self.tags,
+            "source_kind": self.source_kind,
+            "source_root": self.source_root,
         }
 
     @classmethod
@@ -42,10 +46,14 @@ class ChunkEntry:
 class Manifest:
     version: int = 1
     chunks: list[ChunkEntry] = field(default_factory=list)
+    source_kind: str = "workspace"
+    source_root: str = "."
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "version": self.version,
+            "source_kind": self.source_kind,
+            "source_root": self.source_root,
             "chunks": [c.to_dict() for c in self.chunks],
         }
 
@@ -54,6 +62,8 @@ class Manifest:
         return cls(
             version=data.get("version", 1),
             chunks=[ChunkEntry.from_dict(c) for c in data.get("chunks", [])],
+            source_kind=data.get("source_kind", "workspace"),
+            source_root=data.get("source_root", "."),
         )
 
     def chunk_ids(self) -> set[str]:
@@ -63,13 +73,14 @@ class Manifest:
 @dataclass
 class SyncedChunks:
     imported_ids: set[str] = field(default_factory=set)
+    sources: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"imported_ids": sorted(self.imported_ids)}
+        return {"imported_ids": sorted(self.imported_ids), "sources": self.sources}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SyncedChunks":
-        return cls(imported_ids=set(data.get("imported_ids", [])))
+        return cls(imported_ids=set(data.get("imported_ids", [])), sources=dict(data.get("sources", {})))
 
 
 def chunk_id_for(content: str) -> str:
@@ -86,6 +97,7 @@ class SyncManager:
         self.chunks_dir = self.sync_dir / "chunks"
         self.manifest_path = self.sync_dir / "manifest.json"
         self.synced_path = self.sync_dir / "synced.json"
+        self.index_path = cache_dir / "index.json"
 
     def _ensure_dirs(self) -> None:
         self.sync_dir.mkdir(parents=True, exist_ok=True)
@@ -108,8 +120,27 @@ class SyncManager:
 
     def _save_synced(self, synced: SyncedChunks) -> None:
         self._ensure_dirs()
-        from .storage import atomic_write_json
         atomic_write_json(self.synced_path, synced.to_dict())
+
+    def _load_index(self) -> IndexData:
+        if not self.index_path.exists():
+            return IndexData(version=1, project_root=str(self.cache_dir.parent), created_at=iso_now(), updated_at=iso_now())
+        return IndexData.from_dict(load_json(self.index_path))
+
+    def _save_index(self, index: IndexData) -> None:
+        index.updated_at = iso_now()
+        atomic_write_json(self.index_path, index.to_dict())
+
+    def _rebuild_indexes(self, index: IndexData) -> None:
+        tag_index: dict[str, list[str]] = {}
+        dir_index: dict[str, list[str]] = {}
+        for chunk_id, chunk in index.chunks.items():
+            for tag in chunk.tags:
+                tag_index.setdefault(tag, []).append(chunk_id)
+            for directory in chunk.dirs:
+                dir_index.setdefault(directory, []).append(chunk_id)
+        index.tag_index = {key: sorted(set(value)) for key, value in tag_index.items()}
+        index.dir_index = {key: sorted(set(value)) for key, value in dir_index.items()}
 
     def export(
         self,
@@ -124,6 +155,8 @@ class SyncManager:
         self._ensure_dirs()
         manifest = self._load_manifest()
         existing_cids = manifest.chunk_ids()
+        if manifest.source_root == ".":
+            manifest.source_root = project_root.name or "."
 
         exported = 0
         skipped = 0
@@ -153,6 +186,8 @@ class SyncManager:
                     "created_at": chunk.created_at,
                     "updated_at": chunk.updated_at,
                     "access_count": chunk.access_count,
+                    "source_kind": "workspace",
+                    "source_root": project_root.name or ".",
                 },
             }
 
@@ -167,6 +202,8 @@ class SyncManager:
                     updated_at=chunk.updated_at or "",
                     files_count=len(chunk.files),
                     tags=chunk.tags[:5],
+                    source_kind="workspace",
+                    source_root=project_root.name or ".",
                 )
             )
             exported += 1
@@ -181,6 +218,9 @@ class SyncManager:
     def import_chunks(
         self,
         sync_source_dir: Path,
+        *,
+        source_kind: str = "workspace",
+        source_root: str | None = None,
     ) -> dict[str, Any]:
         """Import chunks from a sync directory (exported by another machine).
 
@@ -196,9 +236,19 @@ class SyncManager:
 
         source_manifest = Manifest.from_dict(load_json(source_manifest_path))
         source_chunks_dir = sync_source_dir / "chunks"
+        resolved_source_kind = source_kind or source_manifest.source_kind or "workspace"
+        if source_root:
+            resolved_source_root = source_root
+        elif resolved_source_kind == "workspace":
+            resolved_source_root = "."
+        else:
+            resolved_source_root = source_manifest.source_root or "."
 
         imported = 0
         skipped = 0
+        conflicts: list[dict[str, Any]] = []
+        source_counts: dict[str, int] = {}
+        index = self._load_index()
         for entry in source_manifest.chunks:
             if entry.id in synced.imported_ids:
                 skipped += 1
@@ -215,28 +265,76 @@ class SyncManager:
             content = chunk_data.get("content", "")
             metadata = chunk_data.get("metadata", {})
             chunk_path = self.cache_dir.parent / chunk_data.get("path", "")
+            chunk_record: ChunkRecord | None = None
+            if content:
+                frontmatter, body = parse_markdown_frontmatter(content)
+                chunk_record = ChunkRecord.from_dict(frontmatter)
+                target_source_kind = resolved_source_kind
+                target_source_root = resolved_source_root
+                if target_source_kind != "workspace" or target_source_root != ".":
+                    for leaf in chunk_record.leaves:
+                        leaf.source_kind = target_source_kind
+                        leaf.source_root = target_source_root
+                    chunk_record.metadata = {
+                        **(chunk_record.metadata or {}),
+                        "imported_source_kind": target_source_kind,
+                        "imported_source_root": target_source_root,
+                        "original_chunk_id": chunk_record.id,
+                    }
+                    content = markdown_frontmatter(chunk_record.to_dict(), body)
 
             if content:
+                if chunk_path.exists() and chunk_path.read_text(encoding="utf-8") != content:
+                    conflicts.append(
+                        {
+                            "content_id": entry.id,
+                            "path": str(chunk_path),
+                            "reason": "target_chunk_path_differs",
+                        }
+                    )
+                    skipped += 1
+                    continue
                 chunk_path.parent.mkdir(parents=True, exist_ok=True)
                 chunk_path.write_text(content, encoding="utf-8")
+            if chunk_record:
+                index.chunks[chunk_record.id] = chunk_record
+                source_key = f"{resolved_source_kind}:{resolved_source_root}"
+                source_counts[source_key] = source_counts.get(source_key, 0) + 1
 
             synced.imported_ids.add(entry.id)
+            synced.sources[entry.id] = {
+                "source_kind": resolved_source_kind,
+                "source_root": resolved_source_root,
+                "original_source_kind": metadata.get("source_kind", entry.source_kind),
+                "original_source_root": metadata.get("source_root", entry.source_root),
+                "chunk_id": chunk_data.get("id"),
+            }
             imported += 1
 
+        if imported:
+            self._rebuild_indexes(index)
+            self._save_index(index)
         self._save_synced(synced)
         return {
             "imported": imported,
             "skipped": skipped,
             "total_available": len(source_manifest.chunks),
+            "conflicts": conflicts,
+            "source_counts": source_counts,
         }
 
     def status(self) -> dict[str, Any]:
         """Return sync status."""
         manifest = self._load_manifest()
         synced = self._load_synced()
+        source_counts: dict[str, int] = {}
+        for source in synced.sources.values():
+            key = f"{source.get('source_kind', 'unknown')}:{source.get('source_root', '.')}"
+            source_counts[key] = source_counts.get(key, 0) + 1
         return {
             "exported_chunks": len(manifest.chunks),
             "imported_chunks": len(synced.imported_ids),
+            "source_counts": source_counts,
             "manifest_exists": self.manifest_path.exists(),
             "sync_dir_exists": self.sync_dir.exists(),
         }

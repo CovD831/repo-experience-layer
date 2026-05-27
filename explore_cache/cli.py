@@ -247,6 +247,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=".")
     p.add_argument("action", choices=["export", "import", "status"], nargs="?", default="status")
     p.add_argument("--source-dir", help="Source directory for import")
+    p.add_argument("--source-kind", choices=["workspace", "reference", "vendor"], default="workspace")
+    p.add_argument("--source-root", help="Source root label for imported chunks, for example reference_repos/lib")
 
     p = sub.add_parser("setup")
     p.add_argument("--project", default=".")
@@ -526,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.source_dir:
                 print("error: --source-dir required for import", file=sys.stderr)
                 return 1
-            result = cache.sync_import(args.source_dir)
+            result = cache.sync_import(args.source_dir, source_kind=args.source_kind, source_root=args.source_root)
             print(json.dumps(result, indent=2, ensure_ascii=False))
         elif args.action == "status":
             result = cache.sync_status()

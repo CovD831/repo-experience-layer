@@ -46,7 +46,7 @@ explore-cache write --project /path/to/repo \
 - **MCP 工作流**：`explore-workflow` / `explore_workflow` 统一 lookup、会话跟踪、事件观察和可选 auto-write。
 - **渐进式检索**：`search -> timeline -> get-chunks` 先看紧凑索引，再按 ID 拉取详情。
 - **冲突检测**：扫描并裁决相互冲突、重复或相关的缓存块。
-- **Git sync**：通过压缩 JSONL + manifest 在机器间导出、导入缓存。
+- **Git sync / reference context**：通过压缩 JSONL + manifest 在机器间导出、导入缓存；导入 reference repo 时保留 `source_kind/source_root`，lookup 会标明来源边界。
 - **可观测性报告**：`report` / `stats` 汇总 auto-read、auto-write、leaf quality、graph health、relations 和 session health。
 - **效果评估**：`report` / `stats` 暴露 effectiveness，估算 read_plan 可采纳率、重复读减少、saved token 质量和当前缓存可信度。
 - **质量维护建议**：`quality plan` 生成更精确的 graph refresh、relation、stale chunk、session cleanup 建议；`quality apply` 只执行 graph refresh、pending relation creation 和 session cleanup preview 等低风险动作。
@@ -115,6 +115,7 @@ explore-cache conflicts judge --project . \
 explore-cache sync export --project .
 explore-cache sync status --project .
 explore-cache sync import --project . --source-dir /path/to/remote/sync
+explore-cache sync import --project . --source-dir /path/to/reference/sync --source-kind reference --source-root reference_repos/example
 ```
 
 ## MCP 能力

@@ -90,9 +90,9 @@ Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到
 
 ### Big Update 11：Cross-Repo / Reference Context
 
-- 强化 `source_kind` / `source_root` 在 graph、leaf、sync 中的展示和过滤。
-- 改进 sync import/export 的可理解性和冲突提示。
-- 支持 reference repo 作为参考上下文，但不混同当前 repo 代码事实。
+- [x] 强化 `source_kind` / `source_root` 在 leaf、lookup、sync 中的展示和过滤。
+- [x] 改进 sync import/export 的可理解性和冲突提示。
+- [x] 支持 reference repo 作为参考上下文，但不混同当前 repo 代码事实。
 - 验收：跨 repo 查询能清楚显示来源、freshness、适用边界，不误注入当前项目。
 
 ## 默认策略

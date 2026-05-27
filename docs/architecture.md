@@ -82,6 +82,6 @@ MCP server 负责 `thread_index.json` 的绑定、复用、失效恢复和静默
 
 ## Sync 和冲突
 
-Git sync 用压缩 JSONL + manifest 在机器间导出、导入 chunk。冲突检测用于发现重叠、重复或矛盾的探索结果，并让维护者裁决关系。
+Git sync 用压缩 JSONL + manifest 在机器间导出、导入 chunk。manifest 记录导出来源；import 可指定 `source_kind=reference` 和 `source_root`，导入后会把 chunk leaves 写入本地 index / SQLite，但保留 reference 边界。lookup JSON 会在 leaf hit 和 chunk result 中展示来源 scope；如果目标 chunk 文件已存在且内容不同，sync import 只返回 conflict 提示，不覆盖本地缓存。冲突检测用于发现重叠、重复或矛盾的探索结果，并让维护者裁决关系。
 
 这两者都不改变 agent 的任务决策，只维护探索记忆的可靠性。

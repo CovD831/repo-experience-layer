@@ -72,6 +72,8 @@ class TestExport:
         assert manifest.exists()
         data = json.loads(manifest.read_text())
         assert "version" in data
+        assert data["source_kind"] == "workspace"
+        assert data["source_root"]
         assert "chunks" in data
 
     def test_export_compressed_files(self, cache):
@@ -121,6 +123,62 @@ class TestImport:
         with tempfile.TemporaryDirectory() as td:
             result = cache.sync.import_chunks(Path(td))
             assert result["error"] == "manifest not found"
+
+    def test_import_reference_context_keeps_source_boundary(self, cache):
+        cache.write(
+            "reference auth module",
+            ["src/auth/login.py"],
+            tags=["auth", "reference"],
+            summary="Reference login module documents JWT validation behavior.",
+        )
+        cache.sync_export()
+
+        with tempfile.TemporaryDirectory() as td:
+            project_b = Path(td)
+            cache_b = ExploreCache(str(project_b))
+            cache_b.init()
+
+            result = cache_b.sync_import(
+                str(cache.sync.sync_dir),
+                source_kind="reference",
+                source_root="reference_repos/auth-lib",
+            )
+            assert result["imported"] >= 1
+            assert result["source_counts"]["reference:reference_repos/auth-lib"] >= 1
+
+            imported_chunks = cache_b._load_index().chunks
+            assert imported_chunks
+            imported_leaves = [leaf for chunk in imported_chunks.values() for leaf in chunk.leaves]
+            assert imported_leaves
+            assert {leaf.source_kind for leaf in imported_leaves} == {"reference"}
+            assert {leaf.source_root for leaf in imported_leaves} == {"reference_repos/auth-lib"}
+
+            lookup = json.loads(cache_b.lookup("JWT validation", output_format="json", inject_policy="include_stale"))
+            assert lookup["leaf_hits"]
+            assert lookup["leaf_hits"][0]["source_kind"] == "reference"
+            assert lookup["results"][0]["source_scopes"] == [
+                {"source_kind": "reference", "source_root": "reference_repos/auth-lib"}
+            ]
+            status = cache_b.sync_status()
+            assert status["source_counts"]["reference:reference_repos/auth-lib"] >= 1
+
+    def test_import_reports_conflict_without_overwriting_chunk(self, cache):
+        cache.write("auth module", ["src/auth/login.py"], tags=["auth"])
+        cache.sync_export()
+        chunk_file = next(cache.chunks_dir.glob("*.md"))
+        original = chunk_file.read_text(encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as td:
+            import shutil
+            import_target = Path(td) / "explore-cache"
+            import_target.mkdir()
+            shutil.copytree(cache.sync.sync_dir, import_target / "sync")
+
+            chunk_file.write_text(original + "\nlocal edit\n", encoding="utf-8")
+            result = cache.sync.import_chunks(import_target / "sync")
+            assert result["imported"] == 0
+            assert result["conflicts"]
+            assert chunk_file.read_text(encoding="utf-8").endswith("local edit\n")
 
 
 class TestSyncStatus:
