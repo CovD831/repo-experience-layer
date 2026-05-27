@@ -63,4 +63,4 @@ If the client exposes both low-level tools (`lookup`, `write`, `session-*`) and 
 
 Use `maintenance` only when diagnosing cache health or when `doctor` reports missing chunks; do not run it during normal task flow.
 
-For quality diagnostics, prefer MCP `report` or CLI `explore-cache report --format json` and inspect the `observability` section. Treat auto-read/write rates, graph health, leaf quality, and relation warnings as maintenance signals, not task decisions.
+For quality diagnostics, prefer MCP `report` or CLI `explore-cache report --format json` and inspect the `observability` section. Use `quality-plan` / `explore-cache quality plan` for repair suggestions; use `quality-apply` only for explicit low-risk maintenance such as graph refresh or pending relation creation. Treat auto-read/write rates, graph health, leaf quality, and relation warnings as maintenance signals, not task decisions.

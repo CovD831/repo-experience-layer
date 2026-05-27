@@ -1224,6 +1224,14 @@ class ExploreCache:
             relations_quality=relations_quality,
             session_health=session_health,
         )
+        quality_actions = self._build_quality_actions(
+            index=index,
+            graph_health=graph_health,
+            leaf_quality=leaf_quality,
+            relation_candidates=self.relations.scan_candidates(self, max_insert=50, apply=False),
+            sessions=sessions,
+            max_actions=50,
+        )
         return {
             "summary": {
                 "auto_read_hit_rate": auto_read["hit_rate"],
@@ -1233,6 +1241,7 @@ class ExploreCache:
                 "graph_missing_files": graph_health["missing_files"],
                 "warnings": len(top_warnings),
             },
+            "quality_actions_summary": self._quality_actions_summary(quality_actions),
             "auto_read": auto_read,
             "auto_write": auto_write,
             "leaf_quality": leaf_quality,
@@ -1240,6 +1249,314 @@ class ExploreCache:
             "relations_quality": relations_quality,
             "session_health": session_health,
             "top_warnings": top_warnings,
+        }
+
+    def quality_plan(self, *, max_actions: int = 50, output_format: str = "json") -> str:
+        index = self._load_index()
+        sessions = self._load_all_sessions()
+        graph_health = self._observability_graph_health(index, sessions)
+        leaf_quality = self._observability_leaf_quality(index)
+        relation_candidates = self.relations.scan_candidates(self, max_insert=max_actions, apply=False)
+        actions = self._build_quality_actions(
+            index=index,
+            graph_health=graph_health,
+            leaf_quality=leaf_quality,
+            relation_candidates=relation_candidates,
+            sessions=sessions,
+            max_actions=max_actions,
+        )
+        payload = {
+            "project": str(self.project_root),
+            "dry_run": True,
+            "max_actions": max_actions,
+            "actions": actions,
+            "summary": self._quality_actions_summary(actions),
+        }
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        lines = [
+            f"project: {payload['project']}",
+            f"dry_run: {payload['dry_run']}",
+            f"summary: {json.dumps(payload['summary'], ensure_ascii=False, sort_keys=True)}",
+            "actions:",
+        ]
+        for action in actions:
+            lines.append(f"- {action['id']} [{action['severity']}] {action['kind']}: {action['title']}")
+        return "\n".join(lines) + "\n"
+
+    def quality_apply(
+        self,
+        *,
+        kinds: list[str] | None = None,
+        max_actions: int = 50,
+        output_format: str = "json",
+    ) -> str:
+        requested_kinds = kinds or ["graph_refresh", "relation_suggestions"]
+        plan = json.loads(self.quality_plan(max_actions=max_actions, output_format="json"))
+        results: list[dict[str, Any]] = []
+        applied = 0
+        skipped = 0
+        failed = 0
+        for action in plan.get("actions", []):
+            if action.get("kind") not in requested_kinds:
+                continue
+            result = self._apply_quality_action(action)
+            results.append(result)
+            if result["status"] == "applied":
+                applied += 1
+            elif result["status"] == "failed":
+                failed += 1
+            else:
+                skipped += 1
+        payload = {
+            "project": str(self.project_root),
+            "requested_kinds": requested_kinds,
+            "max_actions": max_actions,
+            "applied": applied,
+            "skipped": skipped,
+            "failed": failed,
+            "results": results,
+        }
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        lines = [
+            f"project: {payload['project']}",
+            f"requested_kinds: {','.join(requested_kinds)}",
+            f"applied: {applied}",
+            f"skipped: {skipped}",
+            f"failed: {failed}",
+            "results:",
+        ]
+        for result in results:
+            lines.append(f"- {result['action_id']} {result['status']}: {result['reason']}")
+        return "\n".join(lines) + "\n"
+
+    def _apply_quality_action(self, action: dict[str, Any]) -> dict[str, Any]:
+        if not action.get("apply_supported"):
+            return self._quality_apply_result(action, "skipped", "manual_review_required")
+        kind = action.get("kind")
+        try:
+            if kind == "graph_refresh":
+                return self._apply_quality_graph_refresh(action)
+            if kind == "relation_suggestions":
+                return self._apply_quality_relation_suggestion(action)
+            return self._quality_apply_result(action, "skipped", "manual_review_required")
+        except Exception as exc:
+            return self._quality_apply_result(action, "failed", type(exc).__name__)
+
+    def _apply_quality_graph_refresh(self, action: dict[str, Any]) -> dict[str, Any]:
+        indexed = 0
+        totals = {"symbols": 0, "imports": 0, "references": 0}
+        for file in action.get("files", []):
+            if not should_index_python_path(file):
+                continue
+            path = self.project_root / file
+            if not path.is_file():
+                continue
+            facts = index_python_file(self.project_root, file)
+            result = self.sqlite.replace_graph_file(
+                facts.file,
+                file_hash=facts.file_hash,
+                symbols=facts.symbols,
+                imports=facts.imports,
+                references=facts.references,
+            ) if self.sqlite else {"symbols": 0, "imports": 0, "references": 0}
+            for key in totals:
+                totals[key] += int(result.get(key, 0) or 0)
+            indexed += 1
+        if indexed == 0:
+            return self._quality_apply_result(action, "skipped", "no_indexable_files")
+        return self._quality_apply_result(action, "applied", "graph_refreshed", {"files_indexed": indexed, **totals})
+
+    def _apply_quality_relation_suggestion(self, action: dict[str, Any]) -> dict[str, Any]:
+        chunks = action.get("chunks") or []
+        if len(chunks) < 2:
+            return self._quality_apply_result(action, "skipped", "missing_chunks")
+        source_id, target_id = chunks[0], chunks[1]
+        rel_index = self.relations._load_index()
+        existing_id = self.relations._find_existing_relation_id(rel_index, source_id, target_id)
+        if existing_id:
+            return self._quality_apply_result(action, "skipped", "already_exists", {"relation_id": existing_id})
+        rel = self.relations.add_relation(
+            source_id,
+            target_id,
+            reason=action.get("reason"),
+            evidence=json.dumps({"source": "quality_apply", "action_id": action.get("id")}),
+            confidence=float((action.get("metadata") or {}).get("score", 0.0) or 0.0),
+        )
+        return self._quality_apply_result(action, "applied", "pending_relation_created", {"relation_id": rel.id})
+
+    def _quality_apply_result(
+        self,
+        action: dict[str, Any],
+        status: str,
+        reason: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "action_id": action.get("id"),
+            "kind": action.get("kind"),
+            "status": status,
+            "reason": reason,
+            "metadata": metadata or {},
+        }
+
+    def _build_quality_actions(
+        self,
+        *,
+        index: IndexData,
+        graph_health: dict[str, Any],
+        leaf_quality: dict[str, Any],
+        relation_candidates: list[dict[str, Any]],
+        sessions: list[SessionRecord],
+        max_actions: int,
+    ) -> list[dict[str, Any]]:
+        actions: list[dict[str, Any]] = []
+        for file in graph_health.get("stale_file_paths", []):
+            actions.append(
+                self._quality_action(
+                    "graph_refresh",
+                    "high",
+                    f"Refresh stale graph for {file}",
+                    "Stored graph hash differs from the current file hash.",
+                    files=[file],
+                    apply_supported=True,
+                    command="explore-cache quality apply --kinds graph_refresh",
+                )
+            )
+        for file in graph_health.get("missing_file_paths", []):
+            actions.append(
+                self._quality_action(
+                    "graph_refresh",
+                    "medium",
+                    f"Index missing graph for {file}",
+                    "Known Python file has no graph facts yet.",
+                    files=[file],
+                    apply_supported=True,
+                    command="explore-cache quality apply --kinds graph_refresh",
+                )
+            )
+        for candidate in relation_candidates:
+            if candidate.get("relation_id"):
+                continue
+            score = float(candidate.get("score", 0.0) or 0.0)
+            actions.append(
+                self._quality_action(
+                    "relation_suggestions",
+                    "high" if score >= 0.75 else "medium",
+                    f"Create pending relation for {candidate.get('source_id')} ↔ {candidate.get('target_id')}",
+                    str(candidate.get("reason") or "Potentially related chunks."),
+                    chunks=[candidate.get("source_id"), candidate.get("target_id")],
+                    apply_supported=True,
+                    command="explore-cache quality apply --kinds relation_suggestions",
+                    metadata={"score": score},
+                )
+            )
+        for duplicate in leaf_quality.get("duplicate_signatures", [])[:20]:
+            actions.append(
+                self._quality_action(
+                    "duplicate_leaf_review",
+                    "medium",
+                    f"Review duplicate leaf signature ({duplicate.get('count')} leaves)",
+                    "Duplicate leaf signatures may indicate shallow repeated cache writes.",
+                    apply_supported=False,
+                    command="explore-cache report --format json",
+                    metadata={"leaf_ids": duplicate.get("leaf_ids", []), "signature": duplicate.get("signature")},
+                )
+            )
+        for chunk in index.chunks.values():
+            status = self._freshness_status(chunk)
+            if status in {"missing", "dirty_files", "dirty_dirs", "cross_branch", "invalidated"}:
+                actions.append(
+                    self._quality_action(
+                        "stale_chunk_review",
+                        "high" if status == "missing" else "medium",
+                        f"Review {status} chunk {chunk.id}",
+                        "Chunk freshness requires manual review or existing maintenance commands.",
+                        chunks=[chunk.id],
+                        files=chunk.files,
+                        apply_supported=False,
+                        command="explore-cache maintenance --project .",
+                        metadata={"status": status},
+                    )
+                )
+        now = datetime.now(timezone.utc)
+        for session in sessions:
+            ts = self._parse_time(session.updated_at or session.created_at)
+            age = (now - ts).total_seconds() if ts else 0
+            if session.status == "active" and age > 86400:
+                actions.append(
+                    self._quality_action(
+                        "session_cleanup",
+                        "medium",
+                        f"Review stale active session {session.session_id}",
+                        "Session has been active for more than 24 hours.",
+                        apply_supported=False,
+                        command="explore-cache maintenance --prune-sessions --apply",
+                        metadata={"session_id": session.session_id, "age_seconds": int(age)},
+                    )
+                )
+            elif session.status == "ended" and age > 86400:
+                actions.append(
+                    self._quality_action(
+                        "session_cleanup",
+                        "low",
+                        f"Prune old ended session {session.session_id}",
+                        "Ended session is older than 24 hours.",
+                        apply_supported=False,
+                        command="explore-cache maintenance --prune-sessions --apply",
+                        metadata={"session_id": session.session_id, "age_seconds": int(age)},
+                    )
+                )
+        severity_order = {"high": 0, "medium": 1, "low": 2}
+        actions.sort(key=lambda item: (severity_order.get(item["severity"], 9), item["kind"], item["id"]))
+        return actions[:max_actions]
+
+    def _quality_action(
+        self,
+        kind: str,
+        severity: str,
+        title: str,
+        reason: str,
+        *,
+        files: list[str] | None = None,
+        chunks: list[str | None] | None = None,
+        apply_supported: bool,
+        command: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean_files = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in (files or []) if f])))
+        clean_chunks = [chunk for chunk in (chunks or []) if chunk]
+        digest = hashlib.sha256(
+            json.dumps([kind, clean_files, clean_chunks, title], sort_keys=True).encode("utf-8")
+        ).hexdigest()[:10]
+        return {
+            "id": f"qa-{kind}-{digest}",
+            "kind": kind,
+            "severity": severity,
+            "title": title,
+            "reason": reason,
+            "files": clean_files,
+            "chunks": clean_chunks,
+            "apply_supported": apply_supported,
+            "command": command,
+            "metadata": metadata or {},
+        }
+
+    def _quality_actions_summary(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+        by_kind: dict[str, int] = {}
+        by_severity: dict[str, int] = {}
+        apply_supported = 0
+        for action in actions:
+            by_kind[action["kind"]] = by_kind.get(action["kind"], 0) + 1
+            by_severity[action["severity"]] = by_severity.get(action["severity"], 0) + 1
+            if action.get("apply_supported"):
+                apply_supported += 1
+        return {
+            "total": len(actions),
+            "apply_supported": apply_supported,
+            "by_kind": by_kind,
+            "by_severity": by_severity,
         }
 
     def _load_all_sessions(self) -> list[SessionRecord]:

@@ -48,6 +48,7 @@ explore-cache write --project /path/to/repo \
 - **冲突检测**：扫描并裁决相互冲突、重复或相关的缓存块。
 - **Git sync**：通过压缩 JSONL + manifest 在机器间导出、导入缓存。
 - **可观测性报告**：`report` / `stats` 汇总 auto-read、auto-write、leaf quality、graph health、relations 和 session health。
+- **质量维护建议**：`quality plan` 生成可执行维护建议，`quality apply` 只执行 graph refresh 和 pending relation creation 等低风险动作。
 - **只读 Viewer**：手动启动本地 viewer 查看 observability cards、status、chunks、sessions、relations。
 - **文档 freshness**：`explore-cache docs check` 检查 agent 入口、manifest 和关键安装文档是否同步。
 
@@ -94,6 +95,10 @@ explore-cache graph symbols --project . --query ExploreCache
 explore-cache graph impact --project . --query observe_and_maybe_write
 explore-cache viewer --project . --host 127.0.0.1 --port 37777
 
+# 质量维护建议
+explore-cache quality plan --project . --format json
+explore-cache quality apply --project . --kinds graph_refresh,relation_suggestions --format json
+
 # 冲突检测
 explore-cache conflicts scan --project . --apply
 explore-cache conflicts list --project .
@@ -121,6 +126,7 @@ explore-cache sync import --project . --source-dir /path/to/remote/sync
 | `observe_and_maybe_write` | 观察事件并按统一决策门判断是否写入 |
 | `explore-workflow` / `explore_workflow` | 高层工作流入口 |
 | `status` / `maintenance` / `stats` / `report` | 查看缓存健康度、可观测性和质量报告 |
+| `quality-plan` / `quality-apply` | 生成质量维护建议并显式执行低风险动作 |
 | `conflicts` | 扫描、列出、裁决冲突关系 |
 | `sync` | 导出、导入、检查同步状态 |
 

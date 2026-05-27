@@ -44,8 +44,15 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code 
 
 ### Big Update 5：Quality Actions / Repair Suggestions
 
-- 基于 Big Update 4 的诊断结果，提供人工确认的 stale refresh、duplicate review、relation suggestion 和 leaf cleanup 操作。
+- [x] 基于 Big Update 4 的诊断结果生成 `quality plan`，包含 graph refresh、relation suggestions、duplicate leaf review、stale chunk review 和 session cleanup 建议。
+- [x] `quality apply` 只执行低风险动作：刷新指定 Python graph、创建 pending relation；删除/合并/裁决只给建议。
+- [x] CLI/MCP 暴露 quality plan/apply，Viewer 通过 `/api/actions` 只读展示建议。
 - 验收：系统能给出可执行维护建议，但仍不自动删除或裁决重要记忆。
+
+### Big Update 6：Multi-language Graph / Deeper Context
+
+- 扩展 code graph 到更多语言或更深调用上下文，继续保持本地优先和被动上下文层定位。
+- 验收：跨语言项目也能获得结构化 read_plan 和 graph-aware evidence。
 
 ## 默认策略
 

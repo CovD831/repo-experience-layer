@@ -53,6 +53,8 @@ class ExploreCacheMCPServer:
             "status": self._tool_status,
             "stats": self._tool_stats,
             "report": self._tool_report,
+            "quality-plan": self._tool_quality_plan,
+            "quality-apply": self._tool_quality_apply,
             "maintenance": self._tool_maintenance,
             "invalidate": self._tool_invalidate,
             "session-start": self._tool_session_start,
@@ -298,6 +300,25 @@ class ExploreCacheMCPServer:
             output_format=output_format,
             deepseek_api_key=self._optional_str(arguments, "deepseek_api_key", None),
             deepseek_model=self._optional_str(arguments, "deepseek_model", "deepseek-v4-flash"),
+        )
+
+    def _tool_quality_plan(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "quality-plan.format must be 'json' or 'text'")
+        return self.cache.quality_plan(
+            max_actions=self._optional_int(arguments, "max_actions", 50),
+            output_format=output_format,
+        )
+
+    def _tool_quality_apply(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "quality-apply.format must be 'json' or 'text'")
+        return self.cache.quality_apply(
+            kinds=self._optional_string_list(arguments, "kinds"),
+            max_actions=self._optional_int(arguments, "max_actions", 50),
+            output_format=output_format,
         )
 
     def _tool_maintenance(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -608,6 +629,29 @@ class ExploreCacheMCPServer:
                         "format": {"type": "string", "enum": ["json", "markdown"]},
                         "deepseek_api_key": {"type": "string"},
                         "deepseek_model": {"type": "string"},
+                    },
+                },
+            },
+            {
+                "name": "quality-plan",
+                "description": "Return suggested quality maintenance actions without applying changes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "max_actions": {"type": "integer", "minimum": 1},
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                },
+            },
+            {
+                "name": "quality-apply",
+                "description": "Apply explicitly requested low-risk quality actions.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kinds": {"type": "array", "items": {"type": "string"}},
+                        "max_actions": {"type": "integer", "minimum": 1},
+                        "format": {"type": "string", "enum": ["json", "text"]},
                     },
                 },
             },

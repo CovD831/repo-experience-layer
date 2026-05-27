@@ -22,6 +22,8 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
         return _json(_observability_payload(cache)["leaf_quality"]), "application/json; charset=utf-8", 200
     if route == "/api/graph":
         return _json(_observability_payload(cache)["graph_health"]), "application/json; charset=utf-8", 200
+    if route == "/api/actions":
+        return cache.quality_plan(output_format="json"), "application/json; charset=utf-8", 200
     if route == "/api/chunks":
         return _json(_chunk_list(cache)), "application/json; charset=utf-8", 200
     if route.startswith("/api/chunks/"):
@@ -127,6 +129,11 @@ def _render_home(cache: ExploreCache) -> str:
         f"<li><code>{_escape(str(warning))}</code></li>"
         for warning in observability.get("top_warnings", [])[:10]
     ) or "<li>none</li>"
+    actions_payload = json.loads(cache.quality_plan(max_actions=10, output_format="json"))
+    action_items = "\n".join(
+        f"<li><code>{_escape(action['kind'])}</code> [{_escape(action['severity'])}] {_escape(action['title'])}</li>"
+        for action in actions_payload.get("actions", [])[:10]
+    ) or "<li>none</li>"
     chunk_items = "\n".join(
         f"<li><code>{_escape(chunk['id'])}</code> [{_escape(chunk['freshness_status'])}] "
         f"{_escape(', '.join(chunk['files']))}</li>"
@@ -156,6 +163,8 @@ def _render_home(cache: ExploreCache) -> str:
   <div class="cards">{card_items}</div>
   <h3>Top warnings</h3>
   <ul>{warning_items}</ul>
+  <h3>Quality Actions</h3>
+  <ul>{action_items}</ul>
   <h2>Chunks</h2>
   <ul>{chunk_items}</ul>
   <h2>Sessions</h2>
@@ -166,6 +175,7 @@ def _render_home(cache: ExploreCache) -> str:
     <li><code>/api/report</code></li>
     <li><code>/api/quality</code></li>
     <li><code>/api/graph</code></li>
+    <li><code>/api/actions</code></li>
     <li><code>/api/chunks</code></li>
     <li><code>/api/sessions</code></li>
     <li><code>/api/relations</code></li>

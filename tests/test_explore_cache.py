@@ -168,6 +168,132 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("stale_graph_files", observability["top_warnings"])
             self.assertIn("observability_summary", json.loads(cache.stats("json")))
 
+    def test_quality_plan_empty_cache_has_no_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ExploreCache(tmp)
+            cache.init()
+            plan = json.loads(cache.quality_plan(output_format="json"))
+            self.assertTrue(plan["dry_run"])
+            self.assertEqual(plan["actions"], [])
+            self.assertEqual(plan["summary"]["total"], 0)
+
+    def test_quality_plan_reports_graph_relation_and_duplicate_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            for name in ("a.py", "b.py", "c.py"):
+                (root / "src" / name).write_text(f"def {name[0]}():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            first = cache.write(
+                "first related chunk",
+                ["src/a.py", "src/b.py"],
+                tags=["quality"],
+                summary="Decision: first quality chunk covers a and b.",
+            )
+            cache.write(
+                "second related chunk",
+                ["src/b.py", "src/c.py"],
+                tags=["quality"],
+                summary="Decision: second quality chunk covers b and c.",
+            )
+            cache.graph_index(files=["src/a.py"], output_format="json")
+            (root / "src" / "a.py").write_text("def a():\n    return False\n", encoding="utf-8")
+            now = "2026-01-01T00:00:00Z"
+            cache.sqlite.replace_chunk_leaves(
+                first["id"],
+                [
+                    {
+                        "id": "dup-leaf-1",
+                        "chunk_id": first["id"],
+                        "anchor": "dup-1",
+                        "title": "dup",
+                        "kind": "file",
+                        "summary": "Reusable duplicate summary for quality actions.",
+                        "evidence": "Task: quality",
+                        "files": ["src/a.py"],
+                    },
+                    {
+                        "id": "dup-leaf-2",
+                        "chunk_id": first["id"],
+                        "anchor": "dup-2",
+                        "title": "dup",
+                        "kind": "file",
+                        "summary": "Reusable duplicate summary for quality actions.",
+                        "evidence": "Task: quality",
+                        "files": ["src/a.py"],
+                    },
+                ],
+                created_at=now,
+                updated_at=now,
+            )
+
+            plan = json.loads(cache.quality_plan(output_format="json"))
+            kinds = {action["kind"] for action in plan["actions"]}
+            self.assertIn("graph_refresh", kinds)
+            self.assertIn("relation_suggestions", kinds)
+            self.assertIn("duplicate_leaf_review", kinds)
+            self.assertGreaterEqual(plan["summary"]["apply_supported"], 2)
+            report = json.loads(cache.report("json"))
+            self.assertIn("quality_actions_summary", report["observability"])
+            self.assertGreaterEqual(report["observability"]["quality_actions_summary"]["total"], 1)
+
+    def test_quality_apply_refreshes_graph_and_creates_pending_relation_idempotently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            for name in ("a.py", "b.py", "c.py"):
+                (root / "src" / name).write_text(f"def {name[0]}():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.write(
+                "first related chunk",
+                ["src/a.py", "src/b.py"],
+                tags=["quality"],
+                summary="Decision: first related chunk for apply.",
+            )
+            cache.write(
+                "second related chunk",
+                ["src/b.py", "src/c.py"],
+                tags=["quality"],
+                summary="Decision: second related chunk for apply.",
+            )
+            cache.graph_index(files=["src/a.py"], output_format="json")
+            (root / "src" / "a.py").write_text("def a():\n    return False\n", encoding="utf-8")
+            before_hash = cache.sqlite.graph_file_hash("src/a.py")
+
+            applied = json.loads(cache.quality_apply(output_format="json"))
+            self.assertGreaterEqual(applied["applied"], 2)
+            self.assertNotEqual(cache.sqlite.graph_file_hash("src/a.py"), before_hash)
+            self.assertEqual(cache.conflict_stats()["pending"], 1)
+
+            second = json.loads(cache.quality_apply(output_format="json"))
+            self.assertEqual(cache.conflict_stats()["pending"], 1)
+            self.assertEqual(second["failed"], 0)
+
+    def test_quality_apply_skips_manual_review_only_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ExploreCache(tmp)
+            cache.init()
+            action = {
+                "id": "qa-duplicate-test",
+                "kind": "duplicate_leaf_review",
+                "apply_supported": False,
+            }
+            result = cache._apply_quality_action(action)
+            self.assertEqual(result["status"], "skipped")
+            self.assertEqual(result["reason"], "manual_review_required")
+
     def test_maintenance_reports_and_removes_missing_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -804,6 +930,27 @@ class ExploreCacheTests(unittest.TestCase):
                 cwd=Path(__file__).resolve().parent.parent,
             ).stdout)
             self.assertIn("observability", report)
+            quality_plan = json.loads(subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "quality", "plan", "--project", str(root), "--format", "json"],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertIn("actions", quality_plan)
+            quality_apply = json.loads(subprocess.run(
+                [
+                    "python3", "-m", "explore_cache.cli", "quality", "apply",
+                    "--project", str(root),
+                    "--kinds", "graph_refresh",
+                    "--format", "json",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertIn("results", quality_apply)
             summary = json.loads(subprocess.run(
                 ["python3", "-m", "explore_cache.cli", "session-summary", "--project", str(root), "--session-id", session["session_id"], "--format", "json"],
                 check=True,
@@ -991,6 +1138,11 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(graph_status, 200)
             self.assertIn("indexed_files", json.loads(graph_body))
 
+            actions_body, actions_type, actions_status = viewer_payload(cache, "/api/actions")
+            self.assertEqual(actions_status, 200)
+            self.assertEqual(actions_type, "application/json; charset=utf-8")
+            self.assertIn("actions", json.loads(actions_body))
+
             detail_body, _content_type, detail_status = viewer_payload(cache, f"/api/chunks/{chunk['id']}")
             self.assertEqual(detail_status, 200)
             self.assertEqual(json.loads(detail_body)["chunks"][0]["citation_uri"], f"explore-cache://chunk/{chunk['id']}")
@@ -1002,6 +1154,8 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("Observability", html)
             self.assertIn("Auto-read", html)
             self.assertIn("/api/quality", html)
+            self.assertIn("Quality Actions", html)
+            self.assertIn("/api/actions", html)
 
             after = {
                 "index": (root / "explore-cache" / "index.json").read_text(encoding="utf-8"),
@@ -1131,6 +1285,8 @@ class ExploreCacheTests(unittest.TestCase):
             tool_names = {tool["name"] for tool in listed["result"]["tools"]}
             self.assertIn("stats", tool_names)
             self.assertIn("report", tool_names)
+            self.assertIn("quality-plan", tool_names)
+            self.assertIn("quality-apply", tool_names)
             workflow_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore-workflow")
             alias_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore_workflow")
             props = workflow_schema["inputSchema"]["properties"]
@@ -1166,6 +1322,28 @@ class ExploreCacheTests(unittest.TestCase):
             )
             report_payload = json.loads(report_called["result"]["content"][0]["text"])
             self.assertIn("observability", report_payload)
+
+            quality_plan_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 22,
+                    "params": {"name": "quality-plan", "arguments": {"format": "json"}},
+                }
+            )
+            quality_plan_payload = json.loads(quality_plan_called["result"]["content"][0]["text"])
+            self.assertIn("actions", quality_plan_payload)
+
+            quality_apply_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 23,
+                    "params": {"name": "quality-apply", "arguments": {"format": "json", "kinds": ["graph_refresh"]}},
+                }
+            )
+            quality_apply_payload = json.loads(quality_apply_called["result"]["content"][0]["text"])
+            self.assertIn("results", quality_apply_payload)
 
             called = server._handle(
                 {

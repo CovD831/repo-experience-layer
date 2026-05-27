@@ -57,13 +57,15 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 `explore-workflow` 是推荐入口，组合了 lookup、session tracking、事件观察和可选 auto-write。`explore_workflow` 是兼容别名，行为相同。
 
-低层工具仍可用：`lookup`、`search`、`timeline`、`get-chunks`、`write`、`session-start`、`session-event`、`session-end`、`status`、`maintenance`、`conflicts`、`sync`。
+低层工具仍可用：`lookup`、`search`、`timeline`、`get-chunks`、`write`、`session-start`、`session-event`、`session-end`、`status`、`maintenance`、`quality`、`conflicts`、`sync`。
 
 ## Viewer
 
 `report` / `stats` 共享同一套 observability payload。完整 report 汇总 auto-read 命中率、read_plan confidence、auto-write 决策与 graph-aware 写入统计、leaf quality、graph health、relations 和 session health；stats 只暴露紧凑摘要。MCP 同样提供 `stats` / `report`，方便 agent 在不打开 viewer 的情况下读取诊断结果。
 
-`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability cards、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/quality`、`/api/graph`。Viewer 不作为默认后台服务，也不修改缓存数据。
+`quality plan` 在 observability 基础上生成维护建议；`quality apply` 只执行低风险动作：刷新指定 Python graph、创建 pending relation。duplicate leaf、stale chunk、session cleanup 和 relation verdict 都只给建议，不自动删除、合并或裁决。
+
+`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability cards、quality actions、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/quality`、`/api/graph`、`/api/actions`。Viewer 不作为默认后台服务，也不修改缓存数据。
 
 ## Codex Desktop lifecycle
 

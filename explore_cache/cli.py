@@ -104,6 +104,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--deepseek-base-url", default="https://api.deepseek.com")
     p.add_argument("--deepseek-timeout", type=float, default=30.0)
 
+    p = sub.add_parser("quality")
+    quality_sub = p.add_subparsers(dest="action", required=True)
+    qp = quality_sub.add_parser("plan")
+    qp.add_argument("--project", default=".")
+    qp.add_argument("--max-actions", type=int, default=50)
+    qp.add_argument("--format", choices=["json", "text"], default="json")
+    qp = quality_sub.add_parser("apply")
+    qp.add_argument("--project", default=".")
+    qp.add_argument("--kinds", default="graph_refresh,relation_suggestions")
+    qp.add_argument("--max-actions", type=int, default=50)
+    qp.add_argument("--format", choices=["json", "text"], default="json")
+
     p = sub.add_parser("invalidate")
     p.add_argument("--project", default=".")
     p.add_argument("--all", action="store_true", dest="all_")
@@ -401,6 +413,12 @@ def main(argv: list[str] | None = None) -> int:
                 deepseek_timeout=args.deepseek_timeout,
             )
         )
+    elif args.command == "quality":
+        if args.action == "plan":
+            sys.stdout.write(cache.quality_plan(max_actions=args.max_actions, output_format=args.format))
+        elif args.action == "apply":
+            kinds = [kind.strip() for kind in args.kinds.split(",") if kind.strip()]
+            sys.stdout.write(cache.quality_apply(kinds=kinds, max_actions=args.max_actions, output_format=args.format))
     elif args.command == "invalidate":
         result = cache.invalidate(args.all_, args.dir, args.tag, args.chunk, args.delete)
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -546,6 +564,7 @@ def tools_manifest() -> dict:
             {"name": "maintenance", "input": {"apply": "boolean", "prune_sessions": "boolean", "max_session_age_seconds": "integer", "missing_only": "boolean", "format": "text|json"}},
             {"name": "stats", "input": {"format": "text|json"}},
             {"name": "report", "input": {"format": "markdown|json", "deepseek_api_key": "string", "deepseek_model": "string"}},
+            {"name": "quality", "input": {"action": "plan|apply", "kinds": "string", "max_actions": "integer", "format": "json|text"}},
             {"name": "invalidate", "input": {"all": "boolean", "dir": "string", "tag": "string", "chunk": "string", "delete": "boolean"}},
             {"name": "session-start", "input": {"task": "string", "agent_role": "string", "parent_session_id": "string", "source": "string"}},
             {"name": "session-event", "input": {"session_id": "string", "type": "string", "payload": "json"}},
