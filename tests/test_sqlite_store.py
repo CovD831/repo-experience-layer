@@ -225,6 +225,32 @@ class TestSqliteStore:
         assert stats["total"] == 3
         assert stats["active"] == 3
 
+    def test_code_graph_replace_query_and_idempotency(self, store):
+        result = store.replace_graph_file(
+            "src/a.py",
+            file_hash="hash-1",
+            symbols=[
+                {"name": "Service", "qualname": "Service", "kind": "class", "line_start": 1, "line_end": 5},
+                {"name": "run", "qualname": "Service.run", "kind": "function", "line_start": 2, "line_end": 4},
+            ],
+            imports=[{"module": "os", "name": "os", "kind": "import", "line": 1}],
+            references=[{"symbol_name": "Service.run", "reference_name": "helper", "kind": "call", "line": 3}],
+        )
+        assert result == {"symbols": 2, "imports": 1, "references": 1}
+        assert [row["qualname"] for row in store.search_symbols("Service")] == ["Service", "Service.run"]
+        impact = store.impact_files("helper")
+        assert impact[0]["file"] == "src/a.py"
+
+        store.replace_graph_file(
+            "src/a.py",
+            file_hash="hash-2",
+            symbols=[{"name": "only", "qualname": "only", "kind": "function", "line_start": 10}],
+            imports=[],
+            references=[],
+        )
+        assert [row["name"] for row in store.search_symbols("only")] == ["only"]
+        assert store.search_symbols("Service") == []
+
     def test_wal_mode(self, store):
         row = store.conn.execute("PRAGMA journal_mode").fetchone()
         assert row[0] == "wal"

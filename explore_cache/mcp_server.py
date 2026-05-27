@@ -58,6 +58,9 @@ class ExploreCacheMCPServer:
             "session-end": self._tool_session_end,
             "session-summary": self._tool_session_summary,
             "session-show": self._tool_session_show,
+            "graph-index": self._tool_graph_index,
+            "graph-symbols": self._tool_graph_symbols,
+            "graph-impact": self._tool_graph_impact,
             "observe_and_maybe_write": self._tool_observe_and_maybe_write,
             "explore-workflow": self._tool_explore_workflow,
             "explore_workflow": self._tool_explore_workflow,
@@ -332,6 +335,35 @@ class ExploreCacheMCPServer:
     def _tool_session_show(self, arguments: dict[str, Any]) -> dict[str, Any]:
         session_id = self._require_str(arguments, "session_id")
         return self.cache._load_session(session_id).to_dict()
+
+    def _tool_graph_index(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "graph-index.format must be 'json' or 'text'")
+        return self.cache.graph_index(
+            files=self._optional_string_list(arguments, "files"),
+            output_format=output_format,
+        )
+
+    def _tool_graph_symbols(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "graph-symbols.format must be 'json' or 'text'")
+        return self.cache.graph_symbols(
+            self._require_str(arguments, "query"),
+            limit=self._optional_int(arguments, "limit", 20),
+            output_format=output_format,
+        )
+
+    def _tool_graph_impact(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "graph-impact.format must be 'json' or 'text'")
+        return self.cache.graph_impact(
+            self._require_str(arguments, "query"),
+            limit=self._optional_int(arguments, "limit", 20),
+            output_format=output_format,
+        )
 
     def _tool_observe_and_maybe_write(self, arguments: dict[str, Any]) -> dict[str, Any]:
         events = arguments.get("events") or []
@@ -631,6 +663,43 @@ class ExploreCacheMCPServer:
                     "type": "object",
                     "properties": {"session_id": {"type": "string"}},
                     "required": ["session_id"],
+                },
+            },
+            {
+                "name": "graph-index",
+                "description": "Index Python source files into the local code graph.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "files": {"type": "array", "items": {"type": "string"}},
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                },
+            },
+            {
+                "name": "graph-symbols",
+                "description": "Search indexed Python code symbols.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "graph-impact",
+                "description": "Find files impacted by a symbol or call reference query.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                    "required": ["query"],
                 },
             },
             {

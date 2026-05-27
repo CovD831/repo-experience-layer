@@ -8,6 +8,7 @@ Explore Cache is a local passive code exploration cache for coding agents. It st
 - Documentation index: ./docs/index.md
 - Agent usage guide: ./docs/agent-usage.md
 - Architecture: ./docs/architecture.md
+- Roadmap: ./docs/roadmap.md
 - Documentation governance: ./docs/documentation-governance.md
 
 ## Agent integration guides

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .code_graph import discover_python_files, index_python_file, should_index_python_path
 from .deepseek import DeepSeekClient
 from .git_utils import any_path_matches, file_exact_match, git_context, is_ancestor, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
 from .relations import RelationStore
@@ -752,6 +753,59 @@ class ExploreCache:
             lines.append("Missing: " + ", ".join(missing))
         return "\n".join(lines).rstrip() + "\n"
 
+    def graph_index(self, *, files: list[str] | None = None, output_format: str = "json") -> str:
+        self.init()
+        target_files = files or discover_python_files(self.project_root)
+        indexed = 0
+        totals = {"symbols": 0, "imports": 0, "references": 0}
+        skipped: list[str] = []
+        for file in sorted(set(_normalize_relpath(f) for f in target_files)):
+            if not should_index_python_path(file):
+                skipped.append(file)
+                continue
+            path = self.project_root / file
+            if not path.exists():
+                skipped.append(file)
+                continue
+            facts = index_python_file(self.project_root, file)
+            result = self.sqlite.replace_graph_file(
+                facts.file,
+                file_hash=facts.file_hash,
+                symbols=facts.symbols,
+                imports=facts.imports,
+                references=facts.references,
+            ) if self.sqlite else {"symbols": 0, "imports": 0, "references": 0}
+            for key in totals:
+                totals[key] += result.get(key, 0)
+            indexed += 1
+        run_id = f"graph-{uuid.uuid4()}"
+        if self.sqlite:
+            self.sqlite.record_graph_run(
+                run_id,
+                project_root=str(self.project_root),
+                files_indexed=indexed,
+                metadata={"skipped": skipped, **totals},
+            )
+        payload = {"run_id": run_id, "files_indexed": indexed, "skipped": skipped, **totals}
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        return "\n".join(f"{key}: {value}" for key, value in payload.items()) + "\n"
+
+    def graph_symbols(self, query: str, *, limit: int = 20, output_format: str = "json") -> str:
+        rows = self.sqlite.search_symbols(query, limit=limit) if self.sqlite else []
+        results = [self._graph_symbol_entry(row) for row in rows]
+        payload = {"query": query, "results": results}
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        return "\n".join(f"- {item['qualname']} {item['citation_uri']}" for item in results) + "\n"
+
+    def graph_impact(self, query: str, *, limit: int = 20, output_format: str = "json") -> str:
+        rows = self.sqlite.impact_files(query, limit=limit) if self.sqlite else []
+        payload = {"query": query, "impact_files": rows}
+        if output_format == "json":
+            return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        return "\n".join(f"- {item['file']}" for item in rows) + "\n"
+
     def status(self, show: str | None = None, list_only: bool = False, rebuild_index: bool = False) -> str:
         if rebuild_index:
             self.rebuild_index()
@@ -1377,14 +1431,43 @@ class ExploreCache:
         else:
             confidence = "none"
             reason = "no_cache_match"
+        recommended_symbols = self._graph_recommend_symbols(query)
+        impact_files = self._graph_impact_recommendations(query)
+        graph_confidence = "high" if recommended_symbols else ("medium" if impact_files else "none")
+        graph_files = [item.get("file") for item in recommended_symbols if item.get("file")]
+        graph_files.extend(item.get("file") for item in impact_files if item.get("file"))
+        if graph_files:
+            read_files_if_needed = sorted(set(read_files_if_needed + filter_sensitive_paths([_normalize_relpath(f) for f in graph_files])))[:8]
+        if confidence in {"none", "low"} and graph_confidence in {"high", "medium"}:
+            confidence = "medium"
+            reason = "graph_recommendations_available"
         return {
             "query": query,
             "cache_confidence": confidence,
+            "graph_confidence": graph_confidence,
             "recommended_leaf_hits": recommended_leaf_hits,
+            "recommended_symbols": recommended_symbols,
+            "impact_files": impact_files,
             "expand_next": expand_next,
             "read_files_if_needed": read_files_if_needed,
             "reason": reason,
         }
+
+    def _graph_recommend_symbols(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        if not query.strip() or not self.sqlite:
+            return []
+        try:
+            return [self._graph_symbol_entry(row) for row in self.sqlite.search_symbols(query, limit=limit)]
+        except Exception:
+            return []
+
+    def _graph_impact_recommendations(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        if not query.strip() or not self.sqlite:
+            return []
+        try:
+            return self.sqlite.impact_files(query, limit=limit)
+        except Exception:
+            return []
 
     def _resolve_thread_session(
         self,
@@ -3306,6 +3389,23 @@ class ExploreCache:
 
     def _leaf_citation_uri(self, chunk_id: str, leaf_id: str) -> str:
         return f"{self._chunk_citation_uri(chunk_id)}#leaf/{leaf_id}"
+
+    def _graph_citation_uri(self, file: str, line: int = 0) -> str:
+        return f"explore-cache://graph/{file}#L{line}" if line else f"explore-cache://graph/{file}"
+
+    def _graph_symbol_entry(self, row: dict[str, Any]) -> dict[str, Any]:
+        line = int(row.get("line_start") or 0)
+        return {
+            "id": row.get("id"),
+            "file": row.get("file"),
+            "name": row.get("name"),
+            "qualname": row.get("qualname"),
+            "kind": row.get("kind"),
+            "line_start": line,
+            "line_end": int(row.get("line_end") or 0),
+            "signature": row.get("signature") or "",
+            "citation_uri": self._graph_citation_uri(str(row.get("file") or ""), line),
+        }
 
     def _leaf_payload(self, leaf: ChunkLeafRecord, *, score: float | None = None) -> dict[str, Any]:
         payload = leaf.to_dict()

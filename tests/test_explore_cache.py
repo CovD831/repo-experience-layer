@@ -941,6 +941,11 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 37778)
 
+        graph_args = build_parser().parse_args(["graph", "symbols", "--project", ".", "--query", "ExploreCache"])
+        self.assertEqual(graph_args.command, "graph")
+        self.assertEqual(graph_args.action, "symbols")
+        self.assertEqual(graph_args.query, "ExploreCache")
+
     def test_explore_workflow_thread_binding_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1564,6 +1569,7 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("docs/**/*.md", manifest["include"])
         self.assertIn("llms.txt", manifest["include"])
         self.assertIn("explore-cache/", manifest["exclude"])
+        self.assertIn("docs/roadmap.md", manifest["docs"])
         self.assertTrue(any("llms.txt" in rule for rule in manifest["rules"]))
 
         for doc_path in manifest["docs"]:
@@ -1573,6 +1579,7 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("./README.md", llms_text)
         self.assertIn("./docs/index.md", llms_text)
         self.assertIn("./docs/agent-usage.md", llms_text)
+        self.assertIn("./docs/roadmap.md", llms_text)
 
     def test_docs_check_cli_text_and_json(self):
         repo_root = Path(__file__).resolve().parent.parent

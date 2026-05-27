@@ -8,6 +8,7 @@
 - [llms.txt](../llms.txt)：给 agent / LLM 的最短入口。
 - [Agent 使用指南](agent-usage.md)：不同编码代理如何调用 `explore-workflow`。
 - [架构说明](architecture.md)：chunk、session、freshness、MCP 和 Desktop lifecycle 的关系。
+- [Roadmap](roadmap.md)：最终形态、大更新路线和验收标准。
 
 ## Agent 接入
 

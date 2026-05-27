@@ -1,0 +1,43 @@
+# Explore Cache Roadmap
+
+Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code Context Layer。它把代码结构事实、探索记忆、自动读写和诊断观测统一到 CLI/MCP 层，但不替 agent 做任务决策。
+
+## 最终形态
+
+- **Code Graph Layer**：保存当前代码事实，例如 Python symbols、imports、call references 和影响范围。
+- **Memory Leaf Layer**：保存 agent 探索后的理解，例如 summary、file、module、test、decision 和 pattern leaves。
+- **Workflow Layer**：通过 `explore-workflow` 自动读、自动写，并用 `read_plan` 告诉 agent 先复用缓存还是读取真实文件。
+- **Observability Layer**：通过 viewer、doctor 和 report 展示 graph freshness、缓存命中、leaf 质量和冲突/重复。
+
+## 大更新路线
+
+### Big Update 1：Roadmap + Python Code Graph Foundation
+
+- 新增 Python AST code graph，优先支持本项目自举。
+- 图谱数据写入现有 `explore_cache.db`。
+- 暴露 CLI/MCP graph 查询，并让 `read_plan` 融合 graph recommendations。
+- 验收：能索引 Python symbols/imports/calls，并在 task_start 推荐相关 symbols/files。
+
+### Big Update 2：Auto-read v2
+
+- `read_plan` 融合 leaf hits、symbols、impact files 和 graph freshness。
+- 验收：缓存命中弱但图谱命中强时，agent 仍能获得明确读取建议。
+
+### Big Update 3：Auto-write v2
+
+- auto-write 生成 graph-aware leaves。
+- file/module leaves 自动挂上 symbols/imports/calls evidence。
+- 验收：重复探索同一模块时优先更新/补强已有 leaf，而不是堆叠浅层 chunk。
+
+### Big Update 4：Observability and Quality
+
+- viewer 展示 graph、leaves、sessions 和 relations。
+- doctor/report 展示自动读命中率、图谱 freshness、leaf 质量和重复/冲突。
+- 验收：维护者能判断自动读写是否真的减少重复读代码。
+
+## 默认策略
+
+- 第一轮图谱只支持 Python AST，不引入 Tree-sitter。
+- 图谱与 chunks/leaves 共用 SQLite。
+- 图谱查询只辅助 agent 选择上下文，不做任务决策。
+- 外部参考项目与本项目代码使用同一套 source_kind/source_root 模型。

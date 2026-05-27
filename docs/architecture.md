@@ -5,6 +5,7 @@ Explore Cache 的核心定位是“本地、被动、可验证的探索记忆”
 ## 核心模型
 
 - **Chunk**：一次可复用探索结果的持久化文档，包含任务、文件列表、标签、摘要、freshness metadata。
+- **Code Graph**：从项目源码提取的结构事实层，保存 symbols、imports、references/calls 和文件级 freshness。
 - **Knowledge Leaf**：chunk 内的细粒度可检索单元，可表示 summary、file、module、pattern、decision 等。每个 leaf 有稳定 ID、anchor、source_kind/source_root、files/symbols/tags 和 citation。
 - **Session**：一次 agent 工作过程，用于收集事件、文件和摘要，并在收尾时判断是否写入 chunk。
 - **Freshness**：根据 git 状态、文件变更和目录关系判断 chunk 是否仍可安全注入。
@@ -19,8 +20,9 @@ chunk 与数据库是双层对应关系：
 - `explore-cache/chunks/<chunk-id>.md` ↔ SQLite `chunks` 行。
 - chunk frontmatter / body 中的 leaf anchor ↔ SQLite `chunk_leaves` 行。
 - `chunk_leaves_fts` 负责 leaf 级全文检索，citation 形如 `explore-cache://chunk/<chunk-id>#leaf/<leaf-id>`。
+- code graph 存在同一个 SQLite 中，可从源码重建，不替代 chunks/leaves 的探索记忆。
 
-`source_kind` 是统一维度而不是另一套存储。workspace、本项目文档、reference repo、vendor 代码都进入同一套 leaf 模型，只通过 `source_kind` / `source_root` 区分来源。
+`source_kind` 是统一维度而不是另一套存储。workspace、本项目文档、reference repo、vendor 代码都进入同一套 leaf/graph 模型，只通过 `source_kind` / `source_root` 区分来源。
 
 缓存目录是运行数据，不是项目文档。文档入口由 `README.md`、`llms.txt`、`docs/index.md` 和 `context7.json` 管理。
 
@@ -28,7 +30,7 @@ chunk 与数据库是双层对应关系：
 
 `lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。
 
-高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`explore-workflow(task_start)` 会在 lookup 基础上生成 `read_plan`：缓存可信度、推荐 leaf、下一步展开项，以及缓存不足时建议真实读取的文件。
+高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python code graph 的结构查询。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：缓存可信度、graph_confidence、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
 
 ## 自动捕获
 

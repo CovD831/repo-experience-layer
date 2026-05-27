@@ -61,6 +61,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ids", nargs="+", required=True)
     p.add_argument("--format", choices=["markdown", "json"], default="json")
 
+    p = sub.add_parser("graph")
+    graph_sub = p.add_subparsers(dest="action", required=True)
+    gp = graph_sub.add_parser("index")
+    gp.add_argument("--project", default=".")
+    gp.add_argument("--files", nargs="*")
+    gp.add_argument("--format", choices=["json", "text"], default="json")
+    gp = graph_sub.add_parser("symbols")
+    gp.add_argument("--project", default=".")
+    gp.add_argument("--query", required=True)
+    gp.add_argument("--limit", type=int, default=20)
+    gp.add_argument("--format", choices=["json", "text"], default="json")
+    gp = graph_sub.add_parser("impact")
+    gp.add_argument("--project", default=".")
+    gp.add_argument("--query", required=True)
+    gp.add_argument("--limit", type=int, default=20)
+    gp.add_argument("--format", choices=["json", "text"], default="json")
+
     p = sub.add_parser("status")
     p.add_argument("--project", default=".")
     p.add_argument("--rebuild-index", action="store_true")
@@ -351,6 +368,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.command == "get-chunks":
         sys.stdout.write(cache.get_chunks(args.ids, output_format=args.format))
+    elif args.command == "graph":
+        if args.action == "index":
+            sys.stdout.write(cache.graph_index(files=args.files, output_format=args.format))
+        elif args.action == "symbols":
+            sys.stdout.write(cache.graph_symbols(args.query, limit=args.limit, output_format=args.format))
+        elif args.action == "impact":
+            sys.stdout.write(cache.graph_impact(args.query, limit=args.limit, output_format=args.format))
     elif args.command == "status":
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
     elif args.command == "maintenance":
@@ -508,6 +532,9 @@ def tools_manifest() -> dict:
             {"name": "search", "input": {"query": "string", "max_chunks": "integer", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive", "format": "markdown|json"}},
             {"name": "timeline", "input": {"chunk": "string", "query": "string", "limit": "integer", "format": "markdown|json"}},
             {"name": "get-chunks", "input": {"ids": "string[]", "format": "markdown|json"}},
+            {"name": "graph-index", "input": {"files": "string[]", "format": "json|text"}},
+            {"name": "graph-symbols", "input": {"query": "string", "limit": "integer", "format": "json|text"}},
+            {"name": "graph-impact", "input": {"query": "string", "limit": "integer", "format": "json|text"}},
             {"name": "explore-workflow", "description": "Canonical high-level workflow entrypoint", "input": workflow_input},
             {"name": "explore_workflow", "description": "Compatibility alias for explore-workflow", "input": workflow_input},
             {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean", "marketplace": "boolean", "heartbeat_template": "boolean"}},

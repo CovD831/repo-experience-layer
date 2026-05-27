@@ -115,6 +115,63 @@ CREATE INDEX IF NOT EXISTS idx_chunk_leaves_chunk  ON chunk_leaves(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_chunk_leaves_kind   ON chunk_leaves(kind);
 CREATE INDEX IF NOT EXISTS idx_chunk_leaves_source ON chunk_leaves(source_kind, source_root);
 CREATE INDEX IF NOT EXISTS idx_chunk_leaves_status ON chunk_leaves(status, invalidated);
+
+CREATE TABLE IF NOT EXISTS code_graph_runs (
+    id              TEXT PRIMARY KEY,
+    project_root    TEXT NOT NULL DEFAULT '',
+    indexed_at      TEXT NOT NULL,
+    files_indexed   INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'ok',
+    metadata        TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS code_symbols (
+    id              TEXT PRIMARY KEY,
+    file            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    qualname        TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL,
+    line_start      INTEGER NOT NULL DEFAULT 0,
+    line_end        INTEGER NOT NULL DEFAULT 0,
+    col_start       INTEGER NOT NULL DEFAULT 0,
+    col_end         INTEGER NOT NULL DEFAULT 0,
+    signature       TEXT NOT NULL DEFAULT '',
+    file_hash       TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS code_imports (
+    id              TEXT PRIMARY KEY,
+    file            TEXT NOT NULL,
+    module          TEXT NOT NULL DEFAULT '',
+    name            TEXT NOT NULL DEFAULT '',
+    alias           TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL,
+    line            INTEGER NOT NULL DEFAULT 0,
+    file_hash       TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS code_references (
+    id              TEXT PRIMARY KEY,
+    file            TEXT NOT NULL,
+    symbol_name     TEXT NOT NULL DEFAULT '',
+    reference_name  TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'call',
+    line            INTEGER NOT NULL DEFAULT 0,
+    col             INTEGER NOT NULL DEFAULT 0,
+    context         TEXT NOT NULL DEFAULT '',
+    file_hash       TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_symbols_name    ON code_symbols(name);
+CREATE INDEX IF NOT EXISTS idx_code_symbols_qual    ON code_symbols(qualname);
+CREATE INDEX IF NOT EXISTS idx_code_symbols_file    ON code_symbols(file);
+CREATE INDEX IF NOT EXISTS idx_code_imports_file    ON code_imports(file);
+CREATE INDEX IF NOT EXISTS idx_code_imports_module  ON code_imports(module);
+CREATE INDEX IF NOT EXISTS idx_code_refs_name       ON code_references(reference_name);
+CREATE INDEX IF NOT EXISTS idx_code_refs_file       ON code_references(file);
 """
 
 PRAGMAS = [
@@ -413,6 +470,127 @@ class SqliteStore:
         self.conn.commit()
         return len(leaves)
 
+    # -- Code graph --
+
+    def replace_graph_file(
+        self,
+        file: str,
+        *,
+        file_hash: str,
+        symbols: list[dict[str, Any]],
+        imports: list[dict[str, Any]],
+        references: list[dict[str, Any]],
+        updated_at: str | None = None,
+    ) -> dict[str, int]:
+        """Replace all graph facts for one source file."""
+        ts = updated_at or _iso_now()
+        for table in ("code_symbols", "code_imports", "code_references"):
+            self.conn.execute(f"DELETE FROM {table} WHERE file = ?", [file])
+        for idx, symbol in enumerate(symbols):
+            self.conn.execute(
+                """INSERT OR REPLACE INTO code_symbols
+                    (id, file, name, qualname, kind, line_start, line_end,
+                     col_start, col_end, signature, file_hash, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    symbol.get("id") or _graph_id("sym", file, symbol.get("qualname") or symbol.get("name") or "", idx),
+                    file,
+                    symbol.get("name", ""),
+                    symbol.get("qualname", symbol.get("name", "")),
+                    symbol.get("kind", "symbol"),
+                    int(symbol.get("line_start", 0) or 0),
+                    int(symbol.get("line_end", 0) or 0),
+                    int(symbol.get("col_start", 0) or 0),
+                    int(symbol.get("col_end", 0) or 0),
+                    symbol.get("signature", ""),
+                    file_hash,
+                    ts,
+                ],
+            )
+        for idx, imp in enumerate(imports):
+            self.conn.execute(
+                """INSERT OR REPLACE INTO code_imports
+                    (id, file, module, name, alias, kind, line, file_hash, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    imp.get("id") or _graph_id("imp", file, imp.get("module") or imp.get("name") or "", idx),
+                    file,
+                    imp.get("module", ""),
+                    imp.get("name", ""),
+                    imp.get("alias", ""),
+                    imp.get("kind", "import"),
+                    int(imp.get("line", 0) or 0),
+                    file_hash,
+                    ts,
+                ],
+            )
+        for idx, ref in enumerate(references):
+            self.conn.execute(
+                """INSERT OR REPLACE INTO code_references
+                    (id, file, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    ref.get("id") or _graph_id("ref", file, ref.get("reference_name") or "", idx),
+                    file,
+                    ref.get("symbol_name", ""),
+                    ref.get("reference_name", ""),
+                    ref.get("kind", "call"),
+                    int(ref.get("line", 0) or 0),
+                    int(ref.get("col", 0) or 0),
+                    ref.get("context", ""),
+                    file_hash,
+                    ts,
+                ],
+            )
+        self.conn.commit()
+        return {"symbols": len(symbols), "imports": len(imports), "references": len(references)}
+
+    def record_graph_run(
+        self,
+        run_id: str,
+        *,
+        project_root: str,
+        files_indexed: int,
+        status: str = "ok",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        self.conn.execute(
+            """INSERT OR REPLACE INTO code_graph_runs
+                (id, project_root, indexed_at, files_indexed, status, metadata)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [run_id, project_root, _iso_now(), files_indexed, status, json.dumps(metadata or {})],
+        )
+        self.conn.commit()
+
+    def search_symbols(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        like = f"%{query}%"
+        rows = self.conn.execute(
+            """SELECT * FROM code_symbols
+               WHERE name LIKE ? OR qualname LIKE ? OR file LIKE ?
+               ORDER BY file, line_start LIMIT ?""",
+            [like, like, like, limit],
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def impact_files(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        like = f"%{query}%"
+        files: dict[str, dict[str, Any]] = {}
+        for row in self.conn.execute(
+            """SELECT file, name AS match, kind, line_start AS line
+               FROM code_symbols
+               WHERE name LIKE ? OR qualname LIKE ?""",
+            [like, like],
+        ).fetchall():
+            files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
+        for row in self.conn.execute(
+            """SELECT file, reference_name AS match, kind, line
+               FROM code_references
+               WHERE reference_name LIKE ? OR symbol_name LIKE ?""",
+            [like, like],
+        ).fetchall():
+            files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
+        return list(files.values())[:limit]
+
     def _check_deduplicate(
         self, content_hash: str, topic_key: str | None
     ) -> str | None:
@@ -612,6 +790,11 @@ def _content_hash(task: str, summary: str, files: list[str]) -> str:
     """Generate a content hash for deduplication."""
     content = f"{task}||{summary}||{','.join(sorted(files))}"
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+
+
+def _graph_id(prefix: str, file: str, name: str, idx: int) -> str:
+    content = f"{prefix}||{file}||{name}||{idx}"
+    return f"{prefix}-{hashlib.sha1(content.encode('utf-8')).hexdigest()[:16]}"
 
 
 def _iso_now() -> str:

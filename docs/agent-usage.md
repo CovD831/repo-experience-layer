@@ -18,6 +18,8 @@ Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但
 
 当响应包含 `read_plan` 时，优先使用其中的 `recommended_leaf_hits` 和 `expand_next`；只有 `cache_confidence` 为 `low` / `none` 或 `read_files_if_needed` 指向关键文件时，再真实读取文件。
 
+如果 `read_plan` 包含 `recommended_symbols`、`impact_files` 或 `graph_confidence`，先把这些当作结构化导航线索：优先读取相关 symbol 所在文件，再根据 leaf 记忆补足背景。
+
 任务接近收尾时，如果读了有意义的源码、文档或配置，并形成可复用理解，调用：
 
 ```json
@@ -45,6 +47,7 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 - `search`：返回紧凑索引、`leaf_hits` 和 `explore-cache://chunk/<id>#leaf/<leaf-id>` 引用。
 - `timeline`：查看某个 chunk 或 query 附近的 session/chunk 时间线。
 - `get-chunks`：只对选中的 ID 批量读取完整详情，包括 chunk 内 knowledge leaves。
+- `graph symbols` / `graph impact`：查看 Python code graph 的 symbol 和影响文件。
 
 本地调试可手动运行 `explore-cache viewer --project . --host 127.0.0.1 --port 37777`。Viewer 只读，不会自动启动，也不替 agent 做决策。
 
