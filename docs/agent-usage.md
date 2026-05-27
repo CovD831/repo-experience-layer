@@ -1,0 +1,96 @@
+# Agent 使用指南
+
+Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但不能把任务决策交给它。
+
+## 共同规则
+
+编码任务开始前，优先调用 `explore-workflow`：
+
+```json
+{
+  "task": "用户任务的一句话描述",
+  "query": "关键词 文件名 模块名 错误信息",
+  "lookup_mode": "auto",
+  "response_mode": "minimal",
+  "lifecycle_phase": "task_start"
+}
+```
+
+当响应包含 `read_plan` 时，优先使用其中的 `recommended_leaf_hits` 和 `expand_next`；只有 `cache_confidence` 为 `low` / `none` 或 `read_files_if_needed` 指向关键文件时，再真实读取文件。
+
+任务接近收尾时，如果读了有意义的源码、文档或配置，并形成可复用理解，调用：
+
+```json
+{
+  "auto_end": true,
+  "lookup_mode": "auto",
+  "response_mode": "silent",
+  "lifecycle_phase": "wrap_up",
+  "files": ["README.md", "explore_cache/core.py"],
+  "summary": "1-3 句可复用发现",
+  "tags": ["topic"]
+}
+```
+
+auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision leaves，并在 `write_result` 中返回 `leaves_written`、`leaves_skipped` 和 `leaf_kinds`。低质量或重复 leaf 会被跳过。
+
+`explore_workflow` 是 `explore-workflow` 的兼容别名。只有在客户端更适合下划线工具名时才优先使用别名。
+
+`response_mode=attention` 可用于更像后台守护的 heartbeat：没有缓存命中、写入或需要裁决的事项时返回空对象；只有出现值得 agent 注意的信号时才返回摘要。
+
+## 高级检索
+
+默认仍然优先用 `explore-workflow`。当一次 lookup 命中较多、需要更省 token 地筛选历史发现时，可使用三步渐进式检索：
+
+- `search`：返回紧凑索引、`leaf_hits` 和 `explore-cache://chunk/<id>#leaf/<leaf-id>` 引用。
+- `timeline`：查看某个 chunk 或 query 附近的 session/chunk 时间线。
+- `get-chunks`：只对选中的 ID 批量读取完整详情，包括 chunk 内 knowledge leaves。
+
+本地调试可手动运行 `explore-cache viewer --project . --host 127.0.0.1 --port 37777`。Viewer 只读，不会自动启动，也不替 agent 做决策。
+
+## Claude Code
+
+Claude Code 是最自动的路径。SessionStart、Stop、SessionEnd hooks 可以从 transcript 中提取读过的文件，并在探索足够有价值时自动写入缓存。
+
+Agent 正常工作即可；手动 `write` 只作为高质量覆盖或 hook 不可用时的降级路径。
+
+## Codex Desktop
+
+Codex Desktop 推荐使用 MCP + Skill + 可选 plugin / heartbeat。
+
+- 任务开始：调用 `explore-workflow`，带 `lifecycle_phase=task_start`。
+- 工作中：记录 meaningful files 和关键事件。
+- 收尾或 heartbeat：调用 `explore-workflow`，带 `auto_end=true`、`lifecycle_phase=wrap_up`、`response_mode=silent`。如果希望无事不打扰，可改用 `response_mode=attention`。
+
+Desktop 不需要手工维护 `thread_index.json`。线程绑定、session 复用、失效恢复和静默收尾由 MCP server 处理。
+
+## Codex CLI
+
+Codex CLI 使用同一套 MCP 能力，但没有 Desktop heartbeat 兜底。CLI agent 需要在任务开始和收尾主动调用 `explore-workflow`。
+
+## Cursor
+
+Cursor 通过 MCP 接入。它没有 Claude Code 那种 transcript hook，因此推荐：
+
+- 开始任务时 lookup。
+- 读了 2+ 个有意义文件并形成可复用理解时，收尾调用 `explore-workflow` + `auto_end=true`。
+
+## VS Code + Copilot
+
+GitHub Copilot / VS Code 使用 MCP 配置接入。它依赖 agent 主动调用 workflow；如果客户端没有自动收尾机制，优先在最终回复前调用 `explore-workflow`。
+
+## Windsurf
+
+Windsurf 使用 MCP 配置接入。没有 hook 支持时，按通用规则在任务开始 lookup、收尾 auto_end。
+
+## Cline / Roo Code
+
+Cline 和 Roo Code 通过 VS Code 扩展的 MCP 配置接入。它们需要 agent 在任务收尾主动调用 `explore-workflow`，或在确有高质量摘要时手动调用 `write`。
+
+## 不应缓存
+
+- secrets、credentials、private keys、`.env` 内容。
+- `<private>...</private>` 标记内的内容。
+- 大型生成文件、vendor 文件、构建产物。
+- 只从小型 git diff 就能看出的结论。
+- 未验证的猜测或临时计划。

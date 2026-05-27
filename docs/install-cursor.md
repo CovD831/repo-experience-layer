@@ -40,6 +40,9 @@ Add this to `~/.cursor/mcp.json`:
 3. Check for green dot next to "explore-cache"
 4. In chat, ask: "What tools are available from explore-cache?"
 
+## Agent docs
+Cursor agents should start from `llms.txt`, then use `docs/agent-usage.md` for the required start/wrap-up workflow.
+
 ## Notes
-- Cursor does not have hook support like Claude Code. You should call `explore-workflow` MCP tool with `auto_end: true` at session end to auto-capture.
+- Cursor does not have hook support like Claude Code. It should call `explore-workflow` at task start, then call `explore-workflow` with `auto_end: true` at session end to auto-capture.
 - Or call `write` manually when you discover patterns worth preserving.

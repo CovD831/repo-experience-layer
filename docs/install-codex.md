@@ -20,6 +20,8 @@ args = ["--project", "${workspaceFolder}"]
 codex mcp list
 ```
 
+## Agent docs
+Codex should read `llms.txt` first, then use `docs/agent-usage.md` for workflow behavior and `docs/architecture.md` for implementation context.
 
 ## Recommended Codex packaging
 
@@ -60,7 +62,7 @@ Recommended behavior:
 
 1. At task start, call `explore-workflow` with `thread_id`, `lifecycle_phase=task_start`, `lookup_mode=auto`, `response_mode=minimal`, and the task or lookup query before reading code.
 2. During work, call `explore-workflow` with the same `thread_id`, `lifecycle_phase=observe`, `lookup_mode=auto`, and `response_mode=minimal` while accumulating `events`, `files`, and an optional summary.
-3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call `explore-workflow` with the same `thread_id`, `lifecycle_phase=wrap_up`, `lookup_mode=auto`, `response_mode=silent`, and `auto_end=true`.
+3. Near thread idle or wrap-up, let a heartbeat-triggered follow-up in the current thread call `explore-workflow` with the same `thread_id`, `lifecycle_phase=wrap_up`, `lookup_mode=auto`, `response_mode=silent`, and `auto_end=true`. Use `response_mode=attention` when a background heartbeat should return nothing unless there is a cache hit, write, or judgment-required decision.
 4. If the cache hit or auto-write is useful, show only a subtle one-line value hint with the estimated token savings for this session.
 
 Codex Desktop should treat heartbeat as a silent best-effort orchestration layer. It should not replace agent judgment or force cache writes when evidence is weak.
@@ -76,7 +78,7 @@ Users should not need to maintain `thread_index` manually. Desktop only passes `
 
 Codex CLI uses the same MCP server, so `lookup`, `write`, `session-*`, and `explore-workflow` all work normally.
 
-Codex CLI is a 弱自动化 fallback:
+Codex CLI is a weaker automation fallback:
 
 - it does not have Claude-style transcript hooks
 - it does not promise Desktop-level silent wrap-up

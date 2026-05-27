@@ -21,3 +21,10 @@
 
 ## 当前工作
 仓库已补齐可安装 CLI 骨架、核心缓存引擎、Claude hook 入口和基础测试。
+
+## Phase 4: Claude-Mem 借鉴增强
+- [x] Step 4.1: 渐进式检索接口（search / timeline / get-chunks）
+- [x] Step 4.2: 稳定 citation_uri、详情输出和 session lookup 摘要
+- [x] Step 4.3: `<private>...</private>` 隐私块过滤
+- [x] Step 4.4: 标准库只读 viewer
+- [x] Step 4.5: README、agent usage、architecture、llms 文档同步

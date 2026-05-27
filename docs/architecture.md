@@ -1,0 +1,74 @@
+# Explore Cache 架构
+
+Explore Cache 的核心定位是“本地、被动、可验证的探索记忆”。它保存 agent 已经读过并理解过的代码关系，下次任务开始时先召回，减少重复探索。
+
+## 核心模型
+
+- **Chunk**：一次可复用探索结果的持久化文档，包含任务、文件列表、标签、摘要、freshness metadata。
+- **Knowledge Leaf**：chunk 内的细粒度可检索单元，可表示 summary、file、module、pattern、decision 等。每个 leaf 有稳定 ID、anchor、source_kind/source_root、files/symbols/tags 和 citation。
+- **Session**：一次 agent 工作过程，用于收集事件、文件和摘要，并在收尾时判断是否写入 chunk。
+- **Freshness**：根据 git 状态、文件变更和目录关系判断 chunk 是否仍可安全注入。
+- **Relation**：chunk 之间的相关、重复、冲突或 supersedes 关系。
+
+## 存储
+
+权威数据存储在项目本地的 `explore-cache/` 目录。SQLite FTS5 是可选搜索加速层，可从文件索引重建；如果 SQLite 不可用，lookup 会降级到 token / tag / path 评分。
+
+chunk 与数据库是双层对应关系：
+
+- `explore-cache/chunks/<chunk-id>.md` ↔ SQLite `chunks` 行。
+- chunk frontmatter / body 中的 leaf anchor ↔ SQLite `chunk_leaves` 行。
+- `chunk_leaves_fts` 负责 leaf 级全文检索，citation 形如 `explore-cache://chunk/<chunk-id>#leaf/<leaf-id>`。
+
+`source_kind` 是统一维度而不是另一套存储。workspace、本项目文档、reference repo、vendor 代码都进入同一套 leaf 模型，只通过 `source_kind` / `source_root` 区分来源。
+
+缓存目录是运行数据，不是项目文档。文档入口由 `README.md`、`llms.txt`、`docs/index.md` 和 `context7.json` 管理。
+
+## Lookup 和注入
+
+`lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。
+
+高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`explore-workflow(task_start)` 会在 lookup 基础上生成 `read_plan`：缓存可信度、推荐 leaf、下一步展开项，以及缓存不足时建议真实读取的文件。
+
+## 自动捕获
+
+自动捕获不直接按“读了几个文件”写入，而是通过统一决策门综合判断：
+
+- 读取内容的估算 token 量。
+- 是否跨目录。
+- 是否调用 lookup/search。
+- 是否读到文档、配置或源码。
+- 是否有明确收口摘要。
+- 已读文件是否 dirty。
+
+置信度不足时不会强写。手动 `write` 保留为降级路径和高质量覆盖选项。
+
+敏感内容过滤在捕获前执行：敏感路径、secret 行和 `<private>...</private>` 块不会进入 summary 或事件文本。
+
+写入通过确定性 semantic leaf extractor 将 session 拆成 summary/file/module/test/decision leaves。leaf 需要足够 summary、文件 evidence 或测试命令 evidence；同一 chunk 内按 kind、source_root、files 和标准化 summary 去重。`write_result` 会报告 leaves_written、leaves_skipped、leaf_kinds 和 read_plan_ready。
+
+## MCP 工作流
+
+`explore-workflow` 是推荐入口，组合了 lookup、session tracking、事件观察和可选 auto-write。`explore_workflow` 是兼容别名，行为相同。
+
+低层工具仍可用：`lookup`、`search`、`timeline`、`get-chunks`、`write`、`session-start`、`session-event`、`session-end`、`status`、`maintenance`、`conflicts`、`sync`。
+
+## Viewer
+
+`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 status、chunks、sessions 和 relations，不作为默认后台服务，也不修改缓存数据。
+
+## Codex Desktop lifecycle
+
+Codex Desktop 路径通过 Skill、MCP 和可选 heartbeat 接近无感：
+
+- task start：创建或复用 thread-scoped session。
+- observe：积累事件、文件和摘要。
+- wrap up：用 `auto_end=true` 静默判断是否写入。
+
+MCP server 负责 `thread_index.json` 的绑定、复用、失效恢复和静默收尾。Agent 不需要手工维护 thread index。
+
+## Sync 和冲突
+
+Git sync 用压缩 JSONL + manifest 在机器间导出、导入 chunk。冲突检测用于发现重叠、重复或矛盾的探索结果，并让维护者裁决关系。
+
+这两者都不改变 agent 的任务决策，只维护探索记忆的可靠性。

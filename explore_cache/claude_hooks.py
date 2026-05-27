@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import ExploreCache
+from .security import strip_private_blocks
 
 
 REMINDER_FILE = ".claude/explore-cache-write-reminder.json"
@@ -107,7 +108,7 @@ def _extract_signals(transcript_path: Path) -> tuple[set[str], bool]:
         for key in ("command", "shell", "patch"):
             val = event.get(key)
             if isinstance(val, str):
-                for candidate in _extract_paths_from_command(val):
+                for candidate in _extract_paths_from_command(strip_private_blocks(val, "")):
                     if _looks_like_path(candidate):
                         read_files.add(candidate)
 

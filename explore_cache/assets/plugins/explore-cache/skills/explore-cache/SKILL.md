@@ -9,6 +9,8 @@ metadata:
 
 Explore Cache is a passive memory layer. It should not decide the task for you; it only helps avoid re-reading code that was already explored.
 
+When project documentation is needed, read `llms.txt` first. Use `docs/agent-usage.md` for client behavior and `docs/architecture.md` for implementation context.
+
 ## Default workflow
 
 1. **Before reading code for a coding task**, call the `explore-workflow` MCP tool first. `explore_workflow` is a compatibility alias with identical behavior when the client exposes underscore names. Use:
@@ -18,16 +20,21 @@ Explore Cache is a passive memory layer. It should not decide the task for you; 
    - `lookup_mode`: `auto`
    - `response_mode`: `minimal` unless you need debug details
 
+   Prefer `leaf_hits` when present: they are fine-grained knowledge units inside a chunk and cite `explore-cache://chunk/<chunk-id>#leaf/<leaf-id>`.
+   If the response includes `read_plan`, follow its `recommended_leaf_hits` / `expand_next` before reading files; read `read_files_if_needed` only when confidence is low or none.
+
 2. **During work**, keep a concise list of meaningful files read or changed. Do not record secrets, `.env`, credentials, private keys, or large generated/vendor files.
 
 3. **Before the final response**, if you read 2+ meaningful files and formed reusable understanding, you must call `explore-workflow` / `explore_workflow` again with:
    - `auto_end: true`
    - `lookup_mode: auto`
-   - `response_mode: silent` for heartbeat or quiet wrap-up; use `minimal` when you need a visible compact result
+   - `response_mode: silent` for heartbeat or quiet wrap-up; use `attention` when no-op background calls should return nothing; use `minimal` when you need a visible compact result
    - `files`: meaningful source/docs/config files explored
    - `summary`: 1-3 sentences of reusable understanding
    - `tags`: optional compact topic tags
    - `lifecycle_phase`: `wrap_up` when the client/thread context supports it
+
+   Auto-write may return `leaves_written`, `leaves_skipped`, and `leaf_kinds`; treat these as passive cache telemetry, not task decisions.
 
 4. **Skip wrap-up** for tiny tasks where no reusable understanding was formed, such as typo fixes, formatting-only edits, or tasks with fewer than two meaningful files read.
 

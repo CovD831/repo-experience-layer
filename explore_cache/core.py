@@ -17,10 +17,11 @@ from .relations import (
     RELATION_DUPLICATE,
     RELATION_SUPERSEDES,
 )
-from .security import filter_sensitive_paths, is_sensitive_path, path_prefix, sanitize_summary, slugify
+from .security import filter_sensitive_paths, is_sensitive_path, path_prefix, sanitize_event_payload, sanitize_summary, slugify, strip_private_blocks
 from .storage import (
     INDEX_VERSION,
     ChunkRecord,
+    ChunkLeafRecord,
     IndexData,
     atomic_write_json,
     atomic_write_text,
@@ -83,7 +84,7 @@ class ExploreCache:
     INJECT_POLICIES = {"fresh_only", "fresh_warm_only", "include_stale"}
     WORKSPACE_MODES = {"default", "sensitive"}
     WORKFLOW_LOOKUP_MODES = {"always", "auto", "never"}
-    WORKFLOW_RESPONSE_MODES = {"silent", "minimal", "summary", "debug"}
+    WORKFLOW_RESPONSE_MODES = {"silent", "attention", "minimal", "summary", "debug"}
     SECTION_NAME_ALIASES = {
         "summary": "summary",
         "task": "task",
@@ -183,6 +184,7 @@ class ExploreCache:
         )
 
     def record_session_event(self, session_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        payload = sanitize_event_payload(payload)
         with file_lock(self.lock_path):
             session = self._load_session(session_id)
             session.events.append(
@@ -250,7 +252,7 @@ class ExploreCache:
         session.ended_at = _now()
         session.files = list(files or session.files)
         session.tags = list(tags or session.tags)
-        session.summary = summary or session.summary
+        session.summary = sanitize_summary(summary) if summary else session.summary
         session.updated_at = _now()
         write_result = self._auto_write_from_session(session, no_cache=no_cache)
         session.write_result = write_result
@@ -287,7 +289,14 @@ class ExploreCache:
         else:
             chunk_id = self._new_chunk_id(task, sanitized_files, tags)
         chunk_path = self.chunks_dir / f"{chunk_id}.md"
-        body = self._render_body(task, sanitized_files, tags, summary)
+        leaves, leaf_stats = self._materialize_leaf_result(
+            chunk_id=chunk_id,
+            task=task,
+            files=sanitized_files,
+            tags=tags,
+            summary=summary,
+        )
+        body = self._render_body(task, sanitized_files, tags, summary, leaves)
         frontmatter = ChunkRecord(
             id=chunk_id,
             path=str(chunk_path.relative_to(self.project_root)),
@@ -304,11 +313,13 @@ class ExploreCache:
             invalidated_reason=None,
             file_fingerprints=fingerprints,
             dir_snapshots=dir_snapshots,
+            leaves=leaves,
         )
         atomic_write_text(chunk_path, markdown_frontmatter(frontmatter.to_dict(), body))
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
+        self._sync_sqlite_from_index(index)
         candidates = self._detect_candidates(chunk_id, index)
         return {
             "decision": "written" if not existing else "updated",
@@ -319,6 +330,7 @@ class ExploreCache:
             "path": str(chunk_path),
             "tags": tags,
             "files": sanitized_files,
+            **leaf_stats,
             "candidates": candidates,
             "judgment_required": len(candidates) > 0,
         }
@@ -403,6 +415,11 @@ class ExploreCache:
             }
             user_trace = self._build_user_lookup_trace(query, selected, extras, detail_level)
             debug_trace = trace
+            leaf_hits = self._leaf_hits_for_query(
+                query,
+                chunk_ids=[chunk.id for _, chunk, _ in selected],
+                limit=max_chunks * 5,
+            )
             if output_format == "json":
                 payload = {
                     "query": query,
@@ -423,13 +440,17 @@ class ExploreCache:
                             "dirs": chunk.dirs,
                             "tags": chunk.tags,
                             "status": status,
+                            "freshness_status": status,
                             "score": score,
                             "injectable": True,
+                            "suppressed_by": None,
                             "summary": self._chunk_summary(chunk),
                             "reason": self._chunk_reason(chunk, query, status),
+                            "citation_uri": self._chunk_citation_uri(chunk.id),
                             **self._chunk_dirty_metadata(chunk),
                             "expanded": detail_level >= 2 or chunk.id in (expand_chunk_ids or []),
                             "sections": leaf_trace.get(chunk.id, []),
+                            "leaf_hits": [hit for hit in leaf_hits if hit.get("chunk_id") == chunk.id],
                             **(
                                 {"body": self._read_chunk_body(chunk)}
                                 if detail_level >= 3 or chunk.id in (expand_chunk_ids or [])
@@ -443,8 +464,9 @@ class ExploreCache:
                         }
                         for score, chunk, status in selected
                     ],
+                    "leaf_hits": leaf_hits,
                     "more_candidates": extras,
-                    "suppressed_results": suppressed_selected,
+                    "suppressed_results": [self._suppressed_lookup_entry(item) for item in suppressed_selected],
                 }
                 output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
                 if session_id:
@@ -549,6 +571,186 @@ class ExploreCache:
             self._lookup_summary_cache = None
             self._lookup_status_cache = None
         return "\n".join(blocks).strip() + "\n"
+
+    def search(
+        self,
+        query: str,
+        max_chunks: int = 10,
+        *,
+        inject_policy: str = "fresh_warm_only",
+        workspace_mode: str = "default",
+        output_format: str = "json",
+    ) -> str:
+        """Return a compact, citation-friendly index of matching chunks."""
+        payload = json.loads(
+            self.lookup(
+                query,
+                max_chunks=max_chunks,
+                output_format="json",
+                detail_level=1,
+                feedback_level="quiet",
+                inject_policy=inject_policy,
+                workspace_mode=workspace_mode,
+            )
+        )
+        results = [
+            self._chunk_search_entry(
+                item,
+                injectable=True,
+                suppressed_by=None,
+            )
+            for item in payload.get("results", [])
+        ]
+        suppressed = [
+            self._chunk_search_entry(
+                item,
+                injectable=False,
+                suppressed_by=item.get("suppressed_by"),
+            )
+            for item in payload.get("suppressed_results", [])
+        ]
+        response = {
+            "query": query,
+            "results": results,
+            "suppressed_results": suppressed,
+            "leaf_hits": self._leaf_hits_for_query(
+                query,
+                chunk_ids=[item["id"] for item in results],
+                limit=max_chunks * 5,
+            ),
+            "suggested_next_action": payload.get("suggested_next_action"),
+            "lookup_hit": payload.get("lookup_hit"),
+        }
+        if output_format == "json":
+            return json.dumps(response, indent=2, ensure_ascii=False) + "\n"
+        lines = [f"# Search results for: {query}"]
+        for item in results:
+            lines.append(
+                f"- {item['id']} [{item['freshness_status']}] score={item['score']:.2f} "
+                f"files={', '.join(item['files'])} citation={item['citation_uri']}"
+            )
+        if suppressed:
+            lines.append(f"\nSuppressed: {len(suppressed)}")
+        return "\n".join(lines) + "\n"
+
+    def timeline(
+        self,
+        *,
+        chunk_id: str | None = None,
+        query: str | None = None,
+        limit: int = 10,
+        output_format: str = "json",
+    ) -> str:
+        """Return chronological context around a chunk id or query."""
+        index = self._load_index()
+        selected_ids: set[str] = set()
+        if chunk_id:
+            if chunk_id not in index.chunks:
+                raise KeyError(chunk_id)
+            selected_ids.add(chunk_id)
+            base = index.chunks[chunk_id]
+            for cid, chunk in index.chunks.items():
+                if cid == chunk_id:
+                    continue
+                if set(base.files) & set(chunk.files) or set(base.tags) & set(chunk.tags):
+                    selected_ids.add(cid)
+        elif query:
+            payload = json.loads(
+                self.search(
+                    query,
+                    max_chunks=limit,
+                    inject_policy="include_stale",
+                    output_format="json",
+                )
+            )
+            selected_ids.update(item["id"] for item in payload.get("results", []))
+        else:
+            selected_ids.update(index.chunks.keys())
+
+        events: list[dict[str, Any]] = []
+        for cid in selected_ids:
+            chunk = index.chunks.get(cid)
+            if not chunk:
+                continue
+            events.append(
+                {
+                    "type": "chunk",
+                    "id": chunk.id,
+                    "ts": chunk.created_at or chunk.updated_at,
+                    "summary": self._chunk_summary(chunk),
+                    "files": chunk.files,
+                    "tags": chunk.tags,
+                    "freshness_status": self._freshness_status(chunk),
+                    "citation_uri": self._chunk_citation_uri(chunk.id),
+                    "session_id": chunk.session_id,
+                }
+            )
+        for session_path in sorted(self.sessions_dir.glob("*.json")):
+            try:
+                session = SessionRecord.from_dict(load_json(session_path))
+            except Exception:
+                continue
+            if chunk_id and not any(event.get("session_id") == session.session_id for event in events):
+                continue
+            if query and not self._timeline_session_matches(session, query):
+                continue
+            events.append(
+                {
+                    "type": "session",
+                    "id": session.session_id,
+                    "ts": session.created_at or session.updated_at,
+                    "summary": session.summary or session.task,
+                    "files": sorted(set(session.files)),
+                    "tags": session.tags,
+                    "status": session.status,
+                }
+            )
+        events.sort(key=lambda item: item.get("ts") or "")
+        events = events[-limit:]
+        response = {"chunk_id": chunk_id, "query": query, "events": events}
+        if output_format == "json":
+            return json.dumps(response, indent=2, ensure_ascii=False) + "\n"
+        lines = ["# Timeline"]
+        for event in events:
+            lines.append(f"- {event.get('ts')}: {event['type']} {event['id']} - {event.get('summary', '')}")
+        return "\n".join(lines) + "\n"
+
+    def get_chunks(self, ids: list[str], *, output_format: str = "json") -> str:
+        """Fetch full chunk details for the provided ids."""
+        index = self._load_index()
+        chunks: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for chunk_id in ids:
+            chunk = index.chunks.get(chunk_id)
+            if not chunk:
+                missing.append(chunk_id)
+                continue
+            status = self._freshness_status(chunk)
+            relations = self.list_relations(chunk_id=chunk.id)
+            chunks.append(
+                {
+                    "id": chunk.id,
+                    "path": chunk.path,
+                    "citation_uri": self._chunk_citation_uri(chunk.id),
+                    "freshness_status": status,
+                    "injectable": status in {"fresh", "warm"},
+                    "suppressed_by": None if status in {"fresh", "warm"} else "freshness",
+                    "frontmatter": chunk.to_dict(),
+                    "leaves": [self._leaf_payload(leaf) for leaf in chunk.leaves],
+                    "summary": self._chunk_summary(chunk),
+                    "body": self._read_chunk_body(chunk),
+                    "relations": relations,
+                }
+            )
+        response = {"chunks": chunks, "missing": missing}
+        if output_format == "json":
+            return json.dumps(response, indent=2, ensure_ascii=False) + "\n"
+        lines = ["# Chunks"]
+        for chunk in chunks:
+            lines.append(f"## {chunk['id']} [{chunk['freshness_status']}]\n{chunk['body']}")
+        if missing:
+            lines.append("Missing: " + ", ".join(missing))
+        return "\n".join(lines).rstrip() + "\n"
 
     def status(self, show: str | None = None, list_only: bool = False, rebuild_index: bool = False) -> str:
         if rebuild_index:
@@ -935,6 +1137,9 @@ class ExploreCache:
             f"chunks_written: {payload['chunks_written']}",
             f"estimated_saved_tokens: {payload['estimated_saved_tokens']}",
         ]
+        if payload.get("recent_lookup"):
+            lookup = payload["recent_lookup"]
+            lines.append(f"recent_lookup: {lookup.get('query')} ({lookup.get('result_count')} results)")
         if payload.get("reason"):
             lines.append(f"reason: {payload['reason']}")
         return "\n".join(lines) + "\n"
@@ -997,7 +1202,7 @@ class ExploreCache:
         if tags:
             session.tags = sorted(set(session.tags + [tag for tag in tags if not is_sensitive_path(tag)]))
         if summary:
-            session.summary = summary
+            session.summary = sanitize_summary(summary)
         session.updated_at = _now()
         self._save_session(session)
         lookup_payload = None
@@ -1030,6 +1235,7 @@ class ExploreCache:
             "session_id": session.session_id,
             "thread_binding": binding_info,
             "lookup_hit": lookup_payload.get("lookup_hit") if lookup_payload else None,
+            "read_plan": self._build_read_plan(lookup_payload, query=lookup_query or task or "", lifecycle_phase=phase),
             "write_decision": write_result or session.write_result or None,
             "summary_payload": summary_payload,
             "feedback_level": feedback_level,
@@ -1048,6 +1254,8 @@ class ExploreCache:
         return lifecycle_phase == "task_start"
 
     def _workflow_response(self, payload: dict[str, Any], response_mode: str) -> dict[str, Any]:
+        if response_mode == "attention":
+            return self._attention_workflow_response(payload)
         if response_mode == "silent":
             return self._silent_workflow_response(payload)
         if response_mode != "minimal":
@@ -1057,6 +1265,7 @@ class ExploreCache:
             "session_id": payload.get("session_id"),
             "thread_binding": payload.get("thread_binding"),
             "lookup_hit": payload.get("lookup_hit"),
+            "read_plan": payload.get("read_plan"),
             "write_decision": payload.get("write_decision"),
             "status": summary.get("status"),
             "files_observed": summary.get("files_observed"),
@@ -1080,9 +1289,102 @@ class ExploreCache:
         judgment_required = isinstance(write_decision, dict) and bool(write_decision.get("judgment_required"))
         if useful_lookup:
             compact["lookup_hit"] = lookup_hit
+        if self._read_plan_has_recommendation(payload.get("read_plan")):
+            compact["read_plan"] = payload.get("read_plan")
         if useful_write or judgment_required:
             compact["write_decision"] = write_decision
         return {key: value for key, value in compact.items() if value is not None}
+
+    def _attention_workflow_response(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return only actionable signals for background/heartbeat execution.
+
+        `silent` still acknowledges the session lifecycle for clients that need a
+        compact receipt. `attention` is stricter: no-op background calls return an
+        empty object, while cache hits, writes, or decisions that need judgment
+        are surfaced so the agent knows when to interrupt the user or its own
+        flow.
+        """
+        write_decision = payload.get("write_decision")
+        lookup_hit = payload.get("lookup_hit")
+        compact: dict[str, Any] = {}
+        useful_lookup = isinstance(lookup_hit, dict) and int(lookup_hit.get("matched_chunks") or 0) > 0
+        useful_write = isinstance(write_decision, dict) and write_decision.get("decision") in {"written", "updated"}
+        judgment_required = isinstance(write_decision, dict) and bool(write_decision.get("judgment_required"))
+        if useful_lookup:
+            compact["lookup_hit"] = lookup_hit
+        if self._read_plan_has_recommendation(payload.get("read_plan")):
+            compact["read_plan"] = payload.get("read_plan")
+        if useful_write or judgment_required:
+            compact["write_decision"] = write_decision
+        if compact:
+            summary = payload.get("summary_payload") or {}
+            compact["session_id"] = payload.get("session_id")
+            compact["status"] = summary.get("status")
+            compact["response_mode"] = "attention"
+        return {key: value for key, value in compact.items() if value is not None}
+
+    def _read_plan_has_recommendation(self, read_plan: Any) -> bool:
+        return isinstance(read_plan, dict) and read_plan.get("cache_confidence") in {"high", "medium"}
+
+    def _build_read_plan(
+        self,
+        lookup_payload: dict[str, Any] | None,
+        *,
+        query: str,
+        lifecycle_phase: str,
+    ) -> dict[str, Any] | None:
+        if lifecycle_phase != "task_start" or not lookup_payload:
+            return None
+        leaf_hits = list(lookup_payload.get("leaf_hits") or [])
+        results = list(lookup_payload.get("results") or [])
+        suppressed = list(lookup_payload.get("suppressed_results") or [])
+        more = list(lookup_payload.get("more_candidates") or [])
+        lookup_hit = lookup_payload.get("lookup_hit") or {}
+        matched = int(lookup_hit.get("matched_chunks") or 0)
+        top_status = lookup_hit.get("top_status")
+
+        recommended_leaf_hits = leaf_hits[:5]
+        expand_next: list[dict[str, Any]] = []
+        for hit in recommended_leaf_hits[:3]:
+            expand_next.append(
+                {
+                    "type": "leaf",
+                    "id": hit.get("id"),
+                    "chunk_id": hit.get("chunk_id"),
+                    "citation_uri": hit.get("citation_uri"),
+                }
+            )
+        if not expand_next and results:
+            for item in results[:2]:
+                expand_next.append({"type": "chunk", "id": item.get("id"), "citation_uri": item.get("citation_uri")})
+
+        read_files_if_needed: list[str] = []
+        for item in (recommended_leaf_hits or results or more or suppressed):
+            read_files_if_needed.extend(item.get("files") or [])
+            if len(read_files_if_needed) >= 8:
+                break
+        read_files_if_needed = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in read_files_if_needed])))[:8]
+
+        if recommended_leaf_hits and matched > 0 and top_status in {"fresh", "warm"}:
+            confidence = "high"
+            reason = "fresh_or_warm_leaf_hits"
+        elif matched > 0:
+            confidence = "medium"
+            reason = "chunk_hits_without_strong_leafs" if not recommended_leaf_hits else "leaf_hits_with_limited_freshness"
+        elif suppressed or more:
+            confidence = "low"
+            reason = "only_suppressed_or_budgeted_candidates"
+        else:
+            confidence = "none"
+            reason = "no_cache_match"
+        return {
+            "query": query,
+            "cache_confidence": confidence,
+            "recommended_leaf_hits": recommended_leaf_hits,
+            "expand_next": expand_next,
+            "read_files_if_needed": read_files_if_needed,
+            "reason": reason,
+        }
 
     def _resolve_thread_session(
         self,
@@ -1473,7 +1775,211 @@ class ExploreCache:
             "total_tokens": total_tokens,
         }
 
-    def _render_body(self, task: str, files: list[str], tags: list[str], summary: str) -> str:
+    def _materialize_leaf_result(
+        self,
+        *,
+        chunk_id: str,
+        task: str,
+        files: list[str],
+        tags: list[str],
+        summary: str,
+        metadata: dict[str, Any] | None = None,
+        events: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[ChunkLeafRecord], dict[str, Any]]:
+        """Create fine-grained retrieval leaves for a persisted chunk.
+
+        The chunk remains the durable document; leaves are the retrievable
+        semantic units that point back to anchors inside that document.
+        """
+        source_kind, source_root = self._source_scope_for_files(files)
+        base_metadata = dict(metadata or {})
+        leaves: list[ChunkLeafRecord] = [
+            ChunkLeafRecord(
+                id=f"{chunk_id}--summary",
+                chunk_id=chunk_id,
+                anchor="summary",
+                title="Summary",
+                kind="summary",
+                source_kind=source_kind,
+                source_root=source_root,
+                files=files,
+                tags=tags,
+                summary=summary,
+                evidence=f"Task: {task}",
+                metadata=base_metadata,
+            )
+        ]
+        for file in files:
+            file_source_kind, file_source_root = self._source_scope_for_files([file])
+            leaf_id = f"{chunk_id}--file-{self._signature([file])}"
+            leaves.append(
+                ChunkLeafRecord(
+                    id=leaf_id,
+                    chunk_id=chunk_id,
+                    anchor=f"file-{slugify(file) or self._signature([file])}",
+                    title=file,
+                    kind="file",
+                    source_kind=file_source_kind,
+                    source_root=file_source_root,
+                    files=[file],
+                    tags=tags,
+                    summary=f"{file} was part of exploration for: {summary}",
+                    evidence=f"Task: {task}",
+                    metadata=base_metadata,
+                )
+            )
+        for directory, dir_files in self._module_leaf_groups(files).items():
+            module_source_kind, module_source_root = self._source_scope_for_files(dir_files)
+            leaves.append(
+                ChunkLeafRecord(
+                    id=f"{chunk_id}--module-{self._signature(dir_files)}",
+                    chunk_id=chunk_id,
+                    anchor=f"module-{slugify(directory) or self._signature(dir_files)}",
+                    title=directory,
+                    kind="module",
+                    source_kind=module_source_kind,
+                    source_root=module_source_root,
+                    files=dir_files,
+                    tags=tags,
+                    summary=f"Module `{directory}` participated in exploration for: {summary}",
+                    evidence=f"Task: {task}",
+                    metadata=base_metadata,
+                )
+            )
+        for idx, command in enumerate(self._extract_test_commands(events or []), start=1):
+            leaves.append(
+                ChunkLeafRecord(
+                    id=f"{chunk_id}--test-{idx}",
+                    chunk_id=chunk_id,
+                    anchor=f"test-{idx}",
+                    title=f"Test command {idx}",
+                    kind="test",
+                    source_kind=source_kind,
+                    source_root=source_root,
+                    files=files,
+                    tags=sorted(set(tags + ["test"])),
+                    summary=f"Validation command used during exploration: {command}",
+                    evidence=command,
+                    metadata=base_metadata,
+                )
+            )
+        if self._summary_has_decision_signal(summary):
+            leaves.append(
+                ChunkLeafRecord(
+                    id=f"{chunk_id}--decision",
+                    chunk_id=chunk_id,
+                    anchor="decision",
+                    title="Decision / constraints",
+                    kind="decision",
+                    source_kind=source_kind,
+                    source_root=source_root,
+                    files=files,
+                    tags=sorted(set(tags + ["decision"])),
+                    summary=summary,
+                    evidence=f"Task: {task}",
+                    metadata=base_metadata,
+                )
+            )
+        leaves, skipped = self._filter_and_dedupe_leaves(leaves)
+        return leaves, {
+            "leaves_written": len(leaves),
+            "leaves_skipped": skipped,
+            "leaf_kinds": sorted({leaf.kind for leaf in leaves}),
+            "read_plan_ready": bool(leaves),
+        }
+
+    def _filter_and_dedupe_leaves(self, leaves: list[ChunkLeafRecord]) -> tuple[list[ChunkLeafRecord], int]:
+        filtered: list[ChunkLeafRecord] = []
+        skipped = 0
+        seen: set[tuple[str, str, tuple[str, ...], str]] = set()
+        for leaf in leaves:
+            if not self._leaf_has_quality(leaf):
+                skipped += 1
+                continue
+            key = (
+                leaf.kind,
+                leaf.source_root,
+                tuple(sorted(leaf.files)),
+                self._normalize_leaf_summary(leaf.summary),
+            )
+            if key in seen:
+                skipped += 1
+                continue
+            seen.add(key)
+            filtered.append(leaf)
+        return filtered, skipped
+
+    def _leaf_has_quality(self, leaf: ChunkLeafRecord) -> bool:
+        if not leaf.summary or len(leaf.summary.strip()) < 20:
+            return False
+        if leaf.kind != "summary" and not leaf.files:
+            return False
+        if leaf.kind == "test" and not leaf.evidence.strip():
+            return False
+        if leaf.kind == "decision" and not self._summary_has_decision_signal(leaf.summary):
+            return False
+        return True
+
+    def _normalize_leaf_summary(self, summary: str) -> str:
+        return re.sub(r"\s+", " ", summary.strip().lower())[:240]
+
+    def _module_leaf_groups(self, files: list[str]) -> dict[str, list[str]]:
+        groups: dict[str, list[str]] = {}
+        for file in files:
+            directory = Path(file).parent.as_posix().lstrip("./") or "."
+            groups.setdefault(directory, []).append(file)
+        return {directory: sorted(group_files) for directory, group_files in groups.items()}
+
+    def _extract_test_commands(self, events: list[dict[str, Any]]) -> list[str]:
+        commands: list[str] = []
+        markers = ("pytest", " unittest", "npm test", "pnpm test", "yarn test", "cargo test", "go test", "docs check")
+        for event in events:
+            payload = event.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            values = [
+                str(payload.get("command") or ""),
+                str(payload.get("cmd") or ""),
+                str(payload.get("message") or ""),
+            ]
+            text = " ".join(value for value in values if value).strip()
+            lower = f" {text.lower()}"
+            if text and any(marker in lower for marker in markers):
+                commands.append(sanitize_summary(text))
+        deduped: list[str] = []
+        for command in commands:
+            if command not in deduped:
+                deduped.append(command)
+        return deduped[:5]
+
+    def _summary_has_decision_signal(self, summary: str) -> bool:
+        lowered = summary.lower()
+        signals = (
+            "decision", "decide", "decided", "constraint", "must", "should",
+            "default", "选择", "决定", "约束", "必须", "默认", "策略",
+        )
+        return any(signal in lowered for signal in signals)
+
+    def _source_scope_for_files(self, files: list[str]) -> tuple[str, str]:
+        if not files:
+            return "workspace", "."
+        first_parts = Path(files[0]).parts
+        if first_parts and first_parts[0] in {"research_repos", "reference_repos", "references", "external"}:
+            if len(first_parts) >= 2:
+                return "reference", f"{first_parts[0]}/{first_parts[1]}"
+            return "reference", first_parts[0]
+        if first_parts and first_parts[0] in {"vendor", "third_party"}:
+            return "vendor", first_parts[0]
+        return "workspace", "."
+
+    def _render_body(
+        self,
+        task: str,
+        files: list[str],
+        tags: list[str],
+        summary: str,
+        leaves: list[ChunkLeafRecord] | None = None,
+    ) -> str:
         lines = [
             "# Summary",
             summary,
@@ -1487,6 +1993,26 @@ class ExploreCache:
             lines.append(f"- `{file}`")
         if tags:
             lines.extend(["", "# Tags", ", ".join(f"`{tag}`" for tag in tags)])
+        for leaf in leaves or []:
+            lines.extend(
+                [
+                    "",
+                    f"## Leaf: {leaf.title}",
+                    f"- id: `{leaf.id}`",
+                    f"- anchor: `{leaf.anchor}`",
+                    f"- kind: `{leaf.kind}`",
+                    f"- source_kind: `{leaf.source_kind}`",
+                    f"- source_root: `{leaf.source_root}`",
+                ]
+            )
+            if leaf.files:
+                lines.append(f"- files: {', '.join(f'`{file}`' for file in leaf.files)}")
+            if leaf.symbols:
+                lines.append(f"- symbols: {', '.join(f'`{symbol}`' for symbol in leaf.symbols)}")
+            if leaf.summary:
+                lines.extend(["", leaf.summary])
+            if leaf.evidence:
+                lines.extend(["", f"Evidence: {leaf.evidence}"])
         return "\n".join(lines)
 
     def _parse_sections(self, body: str) -> list[dict[str, Any]]:
@@ -1657,8 +2183,12 @@ class ExploreCache:
                     {
                         "id": chunk.id,
                         "status": status,
+                        "freshness_status": status,
                         "score": score,
                         "reason": self._chunk_reason(chunk, "", status),
+                        "citation_uri": self._chunk_citation_uri(chunk.id),
+                        "injectable": False,
+                        "suppressed_by": "budget",
                     }
                 )
                 trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chunks"})
@@ -1671,8 +2201,12 @@ class ExploreCache:
                     {
                         "id": chunk.id,
                         "status": status,
+                        "freshness_status": status,
                         "score": score,
                         "reason": self._chunk_reason(chunk, "", status),
+                        "citation_uri": self._chunk_citation_uri(chunk.id),
+                        "injectable": False,
+                        "suppressed_by": "budget",
                     }
                 )
                 trace["decisions"].append({"chunk_id": chunk.id, "action": "skip", "reason": "max_chars"})
@@ -1753,7 +2287,12 @@ class ExploreCache:
                     "id": chunk.id,
                     "path": chunk.path,
                     "status": status,
+                    "freshness_status": status,
                     "score": score,
+                    "files": chunk.files,
+                    "tags": chunk.tags,
+                    "summary": self._chunk_summary(chunk),
+                    "citation_uri": self._chunk_citation_uri(chunk.id),
                     "injectable": False,
                     "suppressed_by": suppression,
                     "reason": self._chunk_reason(chunk, query, status),
@@ -2246,7 +2785,16 @@ class ExploreCache:
         else:
             chunk_id = self._new_chunk_id(task, files, tags)
         chunk_path = self.chunks_dir / f"{chunk_id}.md"
-        body = self._render_body(task, files, tags, summary)
+        leaves, leaf_stats = self._materialize_leaf_result(
+            chunk_id=chunk_id,
+            task=task,
+            files=files,
+            tags=tags,
+            summary=summary,
+            metadata=capture_metadata,
+            events=session.events,
+        )
+        body = self._render_body(task, files, tags, summary, leaves)
         frontmatter = ChunkRecord(
             id=chunk_id,
             path=str(chunk_path.relative_to(self.project_root)),
@@ -2268,11 +2816,13 @@ class ExploreCache:
             agent_role=session.agent_role,
             source=session.source,
             metadata=capture_metadata,
+            leaves=leaves,
         )
         atomic_write_text(chunk_path, markdown_frontmatter(frontmatter.to_dict(), body))
         index.chunks[chunk_id] = frontmatter
         self._rebuild_indexes(index)
         self._save_index(index)
+        self._sync_sqlite_from_index(index)
         candidates = self._detect_candidates(chunk_id, index)
         session.metadata = capture_metadata
         self._save_session(session)
@@ -2298,6 +2848,7 @@ class ExploreCache:
             "source": session.source,
             "quality_rank": quality_rank or capture_metadata.get("quality_rank"),
             "metadata": capture_metadata,
+            **leaf_stats,
             "candidates": candidates,
             "judgment_required": len(candidates) > 0,
         }
@@ -2507,26 +3058,26 @@ class ExploreCache:
             for key in ("command", "diff", "patch", "text", "content"):
                 value = payload.get(key)
                 if isinstance(value, str):
-                    paths.extend(self._extract_paths_from_text(value))
+                    paths.extend(self._extract_paths_from_text(strip_private_blocks(value, "")))
             for key in ("command", "diff", "patch", "text", "content"):
                 value = event.get(key)
                 if isinstance(value, str):
-                    paths.extend(self._extract_paths_from_text(value))
+                    paths.extend(self._extract_paths_from_text(strip_private_blocks(value, "")))
             payload_message = payload.get("message")
             if isinstance(payload_message, str):
-                paths.extend(self._extract_paths_from_text(payload_message))
+                paths.extend(self._extract_paths_from_text(strip_private_blocks(payload_message, "")))
             message = event.get("message")
             if isinstance(message, str):
-                paths.extend(self._extract_paths_from_text(message))
+                paths.extend(self._extract_paths_from_text(strip_private_blocks(message, "")))
             if isinstance(event_type, str) and event_type in {"command", "shell", "diff", "patch", "apply_patch", "git_diff"}:
                 for key in ("command", "diff", "patch", "text", "content", "message"):
                     value = payload.get(key)
                     if isinstance(value, str):
-                        paths.extend(self._extract_paths_from_text(value))
+                        paths.extend(self._extract_paths_from_text(strip_private_blocks(value, "")))
                 for key in ("command", "diff", "patch", "text", "content", "message"):
                     value = event.get(key)
                     if isinstance(value, str):
-                        paths.extend(self._extract_paths_from_text(value))
+                        paths.extend(self._extract_paths_from_text(strip_private_blocks(value, "")))
         return paths
 
     def _extract_paths_from_text(self, text: str) -> list[str]:
@@ -2554,11 +3105,21 @@ class ExploreCache:
         observed_files = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in session.files] + self._collect_files_from_events(session.events))))
         event_counts: dict[str, int] = {}
         lookup_count = 0
+        recent_lookup: dict[str, Any] | None = None
         for event in session.events:
             etype = event.get("type", "event")
             event_counts[etype] = event_counts.get(etype, 0) + 1
             if etype == "lookup":
                 lookup_count += 1
+                payload = event.get("payload") or {}
+                if isinstance(payload, dict):
+                    recent_lookup = {
+                        "query": payload.get("query"),
+                        "result_count": payload.get("result_count", 0),
+                        "more_candidates": payload.get("more_candidates", 0),
+                        "suppressed_results": payload.get("suppressed_results", 0),
+                        "estimated_saved_tokens": payload.get("estimated_saved_tokens", 0.0),
+                    }
         write_result = session.write_result or {}
         chunks_written = 0
         decision = None
@@ -2594,6 +3155,7 @@ class ExploreCache:
             "files": observed_files,
             "lookup_count": lookup_count,
             "cache_hit": lookup_hit,
+            "recent_lookup": recent_lookup,
             "chunks_written": chunks_written,
             "estimated_saved_tokens": estimated_saved_tokens,
             "decision": decision,
@@ -2729,6 +3291,7 @@ class ExploreCache:
         return (
             f"id: {chunk.id}\n"
             f"path: {chunk.path}\n"
+            f"citation_uri: {self._chunk_citation_uri(chunk.id)}\n"
             f"status: {status}\n"
             f"tags: {', '.join(chunk.tags)}\n"
             f"files: {', '.join(chunk.files)}\n"
@@ -2737,6 +3300,127 @@ class ExploreCache:
             f"last_accessed_at: {chunk.last_accessed_at}\n"
             f"invalidated: {chunk.invalidated}\n"
         )
+
+    def _chunk_citation_uri(self, chunk_id: str) -> str:
+        return f"explore-cache://chunk/{chunk_id}"
+
+    def _leaf_citation_uri(self, chunk_id: str, leaf_id: str) -> str:
+        return f"{self._chunk_citation_uri(chunk_id)}#leaf/{leaf_id}"
+
+    def _leaf_payload(self, leaf: ChunkLeafRecord, *, score: float | None = None) -> dict[str, Any]:
+        payload = leaf.to_dict()
+        payload["citation_uri"] = self._leaf_citation_uri(leaf.chunk_id, leaf.id)
+        if score is not None:
+            payload["score"] = score
+        return payload
+
+    def _leaf_hits_for_query(
+        self,
+        query: str,
+        *,
+        chunk_ids: list[str] | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        if not query.strip():
+            return []
+        selected_ids = set(chunk_ids or [])
+        hits: list[dict[str, Any]] = []
+        if self.sqlite:
+            try:
+                for hit in self.sqlite.search_leaves(query, limit=max(limit * 2, 10)):
+                    if selected_ids and hit.chunk_id not in selected_ids:
+                        continue
+                    hits.append(
+                        {
+                            "id": hit.id,
+                            "chunk_id": hit.chunk_id,
+                            "anchor": hit.anchor,
+                            "title": hit.title,
+                            "kind": hit.kind,
+                            "source_kind": hit.source_kind,
+                            "source_root": hit.source_root,
+                            "summary": hit.summary,
+                            "evidence": hit.evidence,
+                            "files": hit.files,
+                            "symbols": hit.symbols,
+                            "tags": hit.tags,
+                            "score": hit.score,
+                            "citation_uri": self._leaf_citation_uri(hit.chunk_id, hit.id),
+                        }
+                    )
+                    if len(hits) >= limit:
+                        break
+                return hits
+            except Exception:
+                pass
+        index = self._load_index()
+        query_tokens = set(_tokenize(query))
+        scored: list[tuple[float, ChunkLeafRecord]] = []
+        for chunk in index.chunks.values():
+            if selected_ids and chunk.id not in selected_ids:
+                continue
+            for leaf in chunk.leaves:
+                haystack = " ".join(
+                    [
+                        leaf.title,
+                        leaf.summary,
+                        leaf.evidence,
+                        " ".join(leaf.files),
+                        " ".join(leaf.symbols),
+                        " ".join(leaf.tags),
+                    ]
+                )
+                overlap = len(query_tokens & set(_tokenize(haystack)))
+                if overlap:
+                    scored.append((float(overlap), leaf))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [self._leaf_payload(leaf, score=score) for score, leaf in scored[:limit]]
+
+    def _chunk_search_entry(
+        self,
+        item: dict[str, Any],
+        *,
+        injectable: bool,
+        suppressed_by: str | None,
+    ) -> dict[str, Any]:
+        chunk_id = item.get("id")
+        status = item.get("status") or item.get("freshness_status")
+        return {
+            "id": chunk_id,
+            "status": status,
+            "freshness_status": status,
+            "score": float(item.get("score", 0.0) or 0.0),
+            "files": list(item.get("files") or []),
+            "tags": list(item.get("tags") or []),
+            "summary": item.get("summary") or "",
+            "reason": item.get("reason") or "",
+            "citation_uri": self._chunk_citation_uri(chunk_id) if chunk_id else "",
+            "injectable": injectable,
+            "suppressed_by": suppressed_by,
+        }
+
+    def _suppressed_lookup_entry(self, item: dict[str, Any]) -> dict[str, Any]:
+        chunk_id = item.get("id")
+        status = item.get("status") or item.get("freshness_status")
+        return {
+            **item,
+            "freshness_status": status,
+            "citation_uri": self._chunk_citation_uri(chunk_id) if chunk_id else "",
+            "injectable": False,
+            "suppressed_by": item.get("suppressed_by"),
+        }
+
+    def _timeline_session_matches(self, session: SessionRecord, query: str) -> bool:
+        tokens = set(_tokenize(query))
+        haystack = " ".join(
+            [
+                session.task,
+                session.summary or "",
+                " ".join(session.files),
+                " ".join(session.tags),
+            ]
+        )
+        return bool(tokens & set(_tokenize(haystack)))
 
     def _chunk_reason(self, chunk: ChunkRecord, query: str, status: str) -> str:
         query_tokens = set(_tokenize(query))

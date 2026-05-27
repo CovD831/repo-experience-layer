@@ -46,6 +46,9 @@ class ExploreCacheMCPServer:
         self._emit_notifications_to_stdout = False
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], JSONValue]] = {
             "lookup": self._tool_lookup,
+            "search": self._tool_search,
+            "timeline": self._tool_timeline,
+            "get-chunks": self._tool_get_chunks,
             "write": self._tool_write,
             "status": self._tool_status,
             "maintenance": self._tool_maintenance,
@@ -225,6 +228,43 @@ class ExploreCacheMCPServer:
             workspace_mode=workspace_mode,
         )
 
+    def _tool_search(self, arguments: dict[str, Any]) -> str:
+        query = self._require_str(arguments, "query")
+        max_chunks = self._optional_int(arguments, "max_chunks", 10)
+        inject_policy = self._optional_str(arguments, "inject_policy", "fresh_warm_only")
+        workspace_mode = self._optional_str(arguments, "workspace_mode", "default")
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"markdown", "json"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "search.format must be 'markdown' or 'json'")
+        return self.cache.search(
+            query,
+            max_chunks=max_chunks,
+            inject_policy=inject_policy,
+            workspace_mode=workspace_mode,
+            output_format=output_format,
+        )
+
+    def _tool_timeline(self, arguments: dict[str, Any]) -> str:
+        chunk_id = self._optional_str(arguments, "chunk", None)
+        query = self._optional_str(arguments, "query", None)
+        limit = self._optional_int(arguments, "limit", 10)
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"markdown", "json"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "timeline.format must be 'markdown' or 'json'")
+        return self.cache.timeline(
+            chunk_id=chunk_id,
+            query=query,
+            limit=limit,
+            output_format=output_format,
+        )
+
+    def _tool_get_chunks(self, arguments: dict[str, Any]) -> str:
+        ids = self._require_string_list(arguments, "ids")
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"markdown", "json"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "get-chunks.format must be 'markdown' or 'json'")
+        return self.cache.get_chunks(ids, output_format=output_format)
+
     def _tool_write(self, arguments: dict[str, Any]) -> dict[str, Any]:
         task = self._require_str(arguments, "task")
         files = self._require_string_list(arguments, "files")
@@ -373,7 +413,7 @@ class ExploreCacheMCPServer:
                     "summary": {"type": "string"},
                     "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
                     "lookup_mode": {"type": "string", "enum": ["always", "auto", "never"]},
-                    "response_mode": {"type": "string", "enum": ["silent", "minimal", "summary", "debug"]},
+                    "response_mode": {"type": "string", "enum": ["silent", "attention", "minimal", "summary", "debug"]},
                     "auto_end": {"type": "boolean"},
                     "no_cache": {"type": "boolean"},
                 },
@@ -419,6 +459,49 @@ class ExploreCacheMCPServer:
                         "session_id": {"type": "string"},
                         "format": {"type": "string", "enum": ["markdown", "json"]},
                     },
+                },
+            },
+            {
+                "name": "search",
+                "description": (
+                    "Return a compact index of matching exploration chunks. "
+                    "Use this as the first step in progressive retrieval before fetching full chunk bodies."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "max_chunks": {"type": "integer", "minimum": 1},
+                        "inject_policy": {"type": "string", "enum": ["fresh_only", "fresh_warm_only", "include_stale"]},
+                        "workspace_mode": {"type": "string", "enum": ["default", "sensitive"]},
+                        "format": {"type": "string", "enum": ["markdown", "json"]},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "timeline",
+                "description": "Return chronological context around a chunk id or query.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "chunk": {"type": "string"},
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1},
+                        "format": {"type": "string", "enum": ["markdown", "json"]},
+                    },
+                },
+            },
+            {
+                "name": "get-chunks",
+                "description": "Fetch full chunk details by id after narrowing candidates with search or timeline.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                        "format": {"type": "string", "enum": ["markdown", "json"]},
+                    },
+                    "required": ["ids"],
                 },
             },
             self._explore_workflow_schema("explore-workflow", canonical_workflow_description),
@@ -565,7 +648,7 @@ class ExploreCacheMCPServer:
                         "lookup_query": {"type": "string"},
                         "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
                         "lookup_mode": {"type": "string", "enum": ["always", "auto", "never"]},
-                        "response_mode": {"type": "string", "enum": ["silent", "minimal", "summary", "debug"]},
+                        "response_mode": {"type": "string", "enum": ["silent", "attention", "minimal", "summary", "debug"]},
                         "auto_end": {"type": "boolean"},
                         "no_cache": {"type": "boolean"},
                     },
@@ -683,10 +766,14 @@ class ExploreCacheMCPServer:
         payload = {
             "id": chunk.id,
             "path": chunk.path,
+            "citation_uri": self._chunk_uri(chunk.id),
             "files": chunk.files,
             "dirs": chunk.dirs,
             "tags": chunk.tags,
             "base_commit": chunk.base_commit,
+            "freshness_status": self.cache._freshness_status(chunk),
+            "injectable": self.cache._freshness_status(chunk) in {"fresh", "warm"},
+            "suppressed_by": None if self.cache._freshness_status(chunk) in {"fresh", "warm"} else "freshness",
             "summary": self._chunk_resource_summary(chunk, body),
             "body": self._truncate_text(body, RESOURCE_BODY_LIMIT),
             "truncated": len(body) > RESOURCE_BODY_LIMIT,

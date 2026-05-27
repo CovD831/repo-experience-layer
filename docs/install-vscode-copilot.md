@@ -46,5 +46,8 @@ Add to your VS Code `settings.json`:
 2. Open Copilot Chat → Agent mode
 3. Ask: "What tools does explore-cache provide?"
 
+## Agent docs
+Copilot agents should start from `llms.txt`, then use `docs/agent-usage.md` for start/wrap-up behavior.
+
 ## Notes
-- VS Code Copilot does not have hook support. Call `explore-workflow` at session end with `auto_end: true`.
+- VS Code Copilot does not have hook support. Call `explore-workflow` at task start, then call it again at session end with `auto_end: true` when reusable understanding was formed.

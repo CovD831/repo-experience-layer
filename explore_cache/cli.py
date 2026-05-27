@@ -9,6 +9,8 @@ from pathlib import Path
 from .core import ExploreCache
 from .mcp_server import ExploreCacheMCPServer
 from .config import codex_heartbeat_template, fix_codex, generate_config, doctor_codex, format_doctor, install_codex
+from .docs_check import check_docs, format_docs_check
+from .viewer import serve_viewer
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,6 +40,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
     p.add_argument("--inject-policy", choices=["fresh_only", "fresh_warm_only", "include_stale"], default="fresh_warm_only")
     p.add_argument("--workspace-mode", choices=["default", "sensitive"], default="default")
+
+    p = sub.add_parser("search")
+    p.add_argument("--project", default=".")
+    p.add_argument("--query", required=True)
+    p.add_argument("--max-chunks", type=int, default=10)
+    p.add_argument("--format", choices=["markdown", "json"], default="json")
+    p.add_argument("--inject-policy", choices=["fresh_only", "fresh_warm_only", "include_stale"], default="fresh_warm_only")
+    p.add_argument("--workspace-mode", choices=["default", "sensitive"], default="default")
+
+    p = sub.add_parser("timeline")
+    p.add_argument("--project", default=".")
+    p.add_argument("--chunk")
+    p.add_argument("--query")
+    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--format", choices=["markdown", "json"], default="json")
+
+    p = sub.add_parser("get-chunks")
+    p.add_argument("--project", default=".")
+    p.add_argument("--ids", nargs="+", required=True)
+    p.add_argument("--format", choices=["markdown", "json"], default="json")
 
     p = sub.add_parser("status")
     p.add_argument("--project", default=".")
@@ -114,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--summary")
     p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
     p.add_argument("--lookup-mode", choices=["always", "auto", "never"], default="always")
-    p.add_argument("--response-mode", choices=["silent", "minimal", "summary", "debug"], default="summary")
+    p.add_argument("--response-mode", choices=["silent", "attention", "minimal", "summary", "debug"], default="summary")
     p.add_argument("--auto-end", action="store_true")
     p.add_argument("--no-cache", action="store_true")
 
@@ -145,6 +167,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("codex-heartbeat-template")
     p.add_argument("--project", default=".")
     p.add_argument("--format", choices=["text", "json"], default="text")
+
+    p = sub.add_parser("docs")
+    p.add_argument("action", choices=["check"], nargs="?", default="check")
+    p.add_argument("--project", default=".")
+    p.add_argument("--format", choices=["text", "json"], default="text")
+
+    p = sub.add_parser("viewer")
+    p.add_argument("--project", default=".")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=37777)
 
     p = sub.add_parser("config")
     p.add_argument("--agent", required=True,
@@ -232,6 +264,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "codex-heartbeat-template":
         sys.stdout.write(codex_heartbeat_template(args.project, args.format))
         return 0
+    if args.command == "docs":
+        if args.action == "check":
+            result = check_docs(args.project)
+            sys.stdout.write(format_docs_check(result, args.format))
+            return 0 if result["ok"] else 1
+    if args.command == "viewer":
+        try:
+            serve_viewer(args.project, host=args.host, port=args.port)
+        except OSError as exc:
+            print(f"error: could not start viewer on {args.host}:{args.port}: {exc}", file=sys.stderr)
+            return 1
+        return 0
     cache = ExploreCache(args.project)
     if args.command == "setup":
         output = generate_config(args.agent, args.project, global_mode=args.global_)
@@ -286,6 +330,27 @@ def main(argv: list[str] | None = None) -> int:
                     "output_chars": len(output),
                 },
             )
+    elif args.command == "search":
+        sys.stdout.write(
+            cache.search(
+                args.query,
+                max_chunks=args.max_chunks,
+                output_format=args.format,
+                inject_policy=args.inject_policy,
+                workspace_mode=args.workspace_mode,
+            )
+        )
+    elif args.command == "timeline":
+        sys.stdout.write(
+            cache.timeline(
+                chunk_id=args.chunk,
+                query=args.query,
+                limit=args.limit,
+                output_format=args.format,
+            )
+        )
+    elif args.command == "get-chunks":
+        sys.stdout.write(cache.get_chunks(args.ids, output_format=args.format))
     elif args.command == "status":
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
     elif args.command == "maintenance":
@@ -433,19 +498,22 @@ def tools_manifest() -> dict:
         "summary": "string",
         "feedback_level": "quiet|verbose|off",
         "lookup_mode": "always|auto|never",
-        "response_mode": "silent|minimal|summary|debug",
+        "response_mode": "silent|attention|minimal|summary|debug",
         "auto_end": "boolean",
         "no_cache": "boolean",
     }
     return {
         "tools": [
             {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive"}},
+            {"name": "search", "input": {"query": "string", "max_chunks": "integer", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive", "format": "markdown|json"}},
+            {"name": "timeline", "input": {"chunk": "string", "query": "string", "limit": "integer", "format": "markdown|json"}},
+            {"name": "get-chunks", "input": {"ids": "string[]", "format": "markdown|json"}},
             {"name": "explore-workflow", "description": "Canonical high-level workflow entrypoint", "input": workflow_input},
             {"name": "explore_workflow", "description": "Compatibility alias for explore-workflow", "input": workflow_input},
             {"name": "doctor", "description": "Diagnose Codex integration", "input": {"agent": "codex", "project": "string", "format": "text|json", "fix": "boolean", "plugin": "boolean", "marketplace": "boolean", "heartbeat_template": "boolean"}},
             {"name": "codex-heartbeat-template", "description": "Render Codex Desktop heartbeat template", "input": {"project": "string", "format": "text|json"}},
             {"name": "session-summary", "input": {"session_id": "string"}},
-            {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "lookup_mode": "always|auto|never", "response_mode": "silent|minimal|summary|debug", "auto_end": "boolean"}},
+            {"name": "observe_and_maybe_write", "input": {"task": "string", "session_id": "string", "events": "json", "files": "string[]", "tags": "string[]", "summary": "string", "lookup_query": "string", "feedback_level": "quiet|verbose|off", "lookup_mode": "always|auto|never", "response_mode": "silent|attention|minimal|summary|debug", "auto_end": "boolean"}},
             {"name": "write", "input": {"task": "string", "files": "string[]", "tags": "string[]", "summary": "string", "no_cache": "boolean"}},
             {"name": "status", "input": {"show": "string", "list": "boolean", "rebuild_index": "boolean"}},
             {"name": "maintenance", "input": {"apply": "boolean", "prune_sessions": "boolean", "max_session_age_seconds": "integer", "missing_only": "boolean", "format": "text|json"}},

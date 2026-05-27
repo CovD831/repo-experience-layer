@@ -11,7 +11,7 @@ from explore_cache.config import codex_heartbeat_template, doctor_codex, fix_cod
 from explore_cache.git_utils import uncommitted_changes
 from explore_cache.deepseek import DeepSeekClient
 from explore_cache.mcp_server import ExploreCacheMCPServer
-from explore_cache.storage import parse_markdown_frontmatter
+from explore_cache.storage import ChunkLeafRecord, parse_markdown_frontmatter
 
 
 class ExploreCacheTests(unittest.TestCase):
@@ -35,6 +35,13 @@ class ExploreCacheTests(unittest.TestCase):
                 summary="Auth code lives in src/auth.py",
             )
             self.assertIn("id", write_result)
+            frontmatter, body = parse_markdown_frontmatter((root / write_result["path"]).read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(frontmatter["leaves"]), 2)
+            self.assertTrue(any(leaf["kind"] == "summary" for leaf in frontmatter["leaves"]))
+            self.assertTrue(any(leaf["kind"] == "file" and leaf["files"] == ["src/auth.py"] for leaf in frontmatter["leaves"]))
+            self.assertIn("## Leaf: src/auth.py", body)
+            leaf_hits = cache.sqlite.search_leaves("auth.py login", limit=5) if cache.sqlite else []
+            self.assertTrue(any(hit.chunk_id == write_result["id"] and hit.kind == "file" for hit in leaf_hits))
             (root / "src" / "auth.py").write_text("def login():\n    return False\n", encoding="utf-8")
             self.assertEqual(uncommitted_changes(str(root)), ["src/auth.py"])
             self.assertIn("dirty_files", cache.status())
@@ -43,6 +50,13 @@ class ExploreCacheTests(unittest.TestCase):
             lookup = cache.lookup("login auth", output_format="json")
             payload = json.loads(lookup)
             self.assertEqual(payload["results"][0]["id"], write_result["id"])
+            self.assertTrue(any(hit["kind"] == "file" for hit in payload["leaf_hits"]))
+            self.assertTrue(payload["results"][0]["leaf_hits"])
+            self.assertIn("#leaf/", payload["leaf_hits"][0]["citation_uri"])
+
+            details = json.loads(cache.get_chunks([write_result["id"]], output_format="json"))
+            self.assertTrue(details["chunks"][0]["leaves"])
+            self.assertTrue(details["chunks"][0]["leaves"][0]["citation_uri"].startswith(f"explore-cache://chunk/{write_result['id']}#leaf/"))
 
             status = cache.status()
             self.assertIn("chunks: 1", status)
@@ -242,6 +256,52 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertGreaterEqual(len(payload["results"][0]["sections"]), 1)
             self.assertIn("title", payload["results"][0]["sections"][0])
             self.assertIn("excerpt", payload["results"][0]["sections"][0])
+
+    def test_progressive_search_timeline_and_get_chunks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "auth.py").write_text("AUTH = True\n", encoding="utf-8")
+            (root / "src" / "session.py").write_text("SESSION = True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            first = cache.write("auth flow", ["src/auth.py"], tags=["auth"], summary="Auth flow lives in src/auth.py")
+            cache.write("session flow", ["src/session.py"], tags=["session"], summary="Session flow lives in src/session.py")
+            session = cache.start_session("auth investigation")
+            cache.record_session_event(session.session_id, "lookup", {"query": "auth", "estimated_saved_tokens": 12})
+            cache.end_session(session.session_id, files=["src/auth.py"], summary="Auth session summary")
+
+            search = json.loads(cache.search("auth", output_format="json"))
+            self.assertEqual(search["results"][0]["id"], first["id"])
+            self.assertEqual(search["results"][0]["citation_uri"], f"explore-cache://chunk/{first['id']}")
+            self.assertEqual(search["results"][0]["freshness_status"], "fresh")
+            self.assertTrue(search["results"][0]["injectable"])
+            self.assertIn("suppressed_by", search["results"][0])
+
+            lookup = json.loads(cache.lookup("auth", output_format="json"))
+            self.assertEqual(lookup["results"][0]["citation_uri"], f"explore-cache://chunk/{first['id']}")
+            self.assertEqual(lookup["results"][0]["freshness_status"], "fresh")
+            self.assertIsNone(lookup["results"][0]["suppressed_by"])
+
+            timeline = json.loads(cache.timeline(chunk_id=first["id"], output_format="json"))
+            self.assertTrue(any(item["type"] == "chunk" and item["id"] == first["id"] for item in timeline["events"]))
+            self.assertTrue(any(item["type"] == "session" and item["id"] == session.session_id for item in timeline["events"]))
+
+            details = json.loads(cache.get_chunks([first["id"], "missing-id"], output_format="json"))
+            self.assertEqual(details["chunks"][0]["id"], first["id"])
+            self.assertIn("body", details["chunks"][0])
+            self.assertIn("frontmatter", details["chunks"][0])
+            self.assertEqual(details["missing"], ["missing-id"])
+
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertEqual(summary["recent_lookup"]["query"], "auth")
+            self.assertEqual(summary["recent_lookup"]["estimated_saved_tokens"], 12)
 
     def test_workspace_sensitive_mode_suppresses_warm_or_cross_branch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -500,6 +560,46 @@ class ExploreCacheTests(unittest.TestCase):
             markdown_lookup = cache.lookup("dirty summary", output_format="markdown", inject_policy="include_stale")
             self.assertIn("captured_with_dirty_files: src/dirty.py", markdown_lookup)
 
+    def test_private_blocks_are_redacted_from_summary_and_events(self):
+        from explore_cache.security import sanitize_summary
+
+        self.assertEqual(
+            sanitize_summary("keep <private>token=abc src/secret.py</private> visible"),
+            "keep [PRIVATE] visible",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "public.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.write(
+                "private summary",
+                ["src/public.py"],
+                summary="Public note <private>secret-token=abc</private> remains",
+            )
+            chunk_text = Path(result["path"]).read_text(encoding="utf-8")
+            self.assertIn("[PRIVATE]", chunk_text)
+            self.assertNotIn("secret-token", chunk_text)
+
+            session = cache.start_session("private event")
+            cache.record_session_event(
+                session.session_id,
+                "read_file",
+                {"message": "inspect src/public.py <private>and src/hidden.py token=abc</private>"},
+            )
+            summary = json.loads(cache.session_summary(session.session_id, output_format="json"))
+            self.assertEqual(summary["files"], ["src/public.py"])
+            raw_session = json.loads((root / "explore-cache" / "sessions" / f"{session.session_id}.json").read_text(encoding="utf-8"))
+            self.assertIn("[PRIVATE]", raw_session["events"][0]["payload"]["message"])
+            self.assertNotIn("hidden.py", raw_session["events"][0]["payload"]["message"])
+
     def test_auto_write_skips_dirty_overlap_without_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -670,6 +770,11 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("codex-heartbeat-template", tools)
         self.assertIn("maintenance", tools)
         self.assertIn("prune_sessions", tools["maintenance"]["input"])
+        self.assertIn("search", tools)
+        self.assertIn("timeline", tools)
+        self.assertIn("get-chunks", tools)
+        self.assertIn("query", tools["search"]["input"])
+        self.assertIn("ids", tools["get-chunks"]["input"])
 
     def test_mcp_server_tools_list_and_call(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,6 +795,9 @@ class ExploreCacheTests(unittest.TestCase):
             listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
             tool_names = [tool["name"] for tool in listed["result"]["tools"]]
             self.assertIn("lookup", tool_names)
+            self.assertIn("search", tool_names)
+            self.assertIn("timeline", tool_names)
+            self.assertIn("get-chunks", tool_names)
             self.assertIn("explore-workflow", tool_names)
             self.assertIn("explore_workflow", tool_names)
             self.assertIn("maintenance", tool_names)
@@ -761,6 +869,10 @@ class ExploreCacheTests(unittest.TestCase):
             )
             chunk_payload = json.loads(chunk_read["result"]["contents"][0]["text"])
             self.assertEqual(chunk_payload["id"], write_result["id"])
+            self.assertEqual(chunk_payload["citation_uri"], f"explore-cache://chunk/{write_result['id']}")
+            self.assertEqual(chunk_payload["freshness_status"], "fresh")
+            self.assertTrue(chunk_payload["injectable"])
+            self.assertIsNone(chunk_payload["suppressed_by"])
             self.assertIn("body", chunk_payload)
 
             prompts = server._handle({"jsonrpc": "2.0", "method": "prompts/list", "id": 3})
@@ -776,6 +888,58 @@ class ExploreCacheTests(unittest.TestCase):
                 }
             )
             self.assertIn("messages", prompt["result"])
+
+    def test_viewer_payload_is_read_only_and_exposes_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "viewer.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            chunk = cache.write("viewer", ["src/viewer.py"], tags=["viewer"], summary="Viewer test chunk")
+            session = cache.start_session("viewer session")
+            before = {
+                "index": (root / "explore-cache" / "index.json").read_text(encoding="utf-8"),
+                "chunk": Path(chunk["path"]).read_text(encoding="utf-8"),
+                "session": (root / "explore-cache" / "sessions" / f"{session.session_id}.json").read_text(encoding="utf-8"),
+            }
+
+            from explore_cache.viewer import viewer_payload
+
+            body, content_type, status = viewer_payload(cache, "/api/chunks")
+            self.assertEqual(status, 200)
+            self.assertEqual(content_type, "application/json; charset=utf-8")
+            self.assertEqual(json.loads(body)[0]["id"], chunk["id"])
+
+            detail_body, _content_type, detail_status = viewer_payload(cache, f"/api/chunks/{chunk['id']}")
+            self.assertEqual(detail_status, 200)
+            self.assertEqual(json.loads(detail_body)["chunks"][0]["citation_uri"], f"explore-cache://chunk/{chunk['id']}")
+
+            html, html_type, html_status = viewer_payload(cache, "/")
+            self.assertEqual(html_status, 200)
+            self.assertEqual(html_type, "text/html; charset=utf-8")
+            self.assertIn("Explore Cache Viewer", html)
+
+            after = {
+                "index": (root / "explore-cache" / "index.json").read_text(encoding="utf-8"),
+                "chunk": Path(chunk["path"]).read_text(encoding="utf-8"),
+                "session": (root / "explore-cache" / "sessions" / f"{session.session_id}.json").read_text(encoding="utf-8"),
+            }
+            self.assertEqual(before, after)
+
+    def test_viewer_cli_parser_accepts_host_and_port(self):
+        from explore_cache.cli import build_parser
+
+        args = build_parser().parse_args(["viewer", "--project", ".", "--host", "127.0.0.1", "--port", "37778"])
+        self.assertEqual(args.command, "viewer")
+        self.assertEqual(args.host, "127.0.0.1")
+        self.assertEqual(args.port, 37778)
 
     def test_explore_workflow_thread_binding_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -894,6 +1058,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("lookup_mode", props)
             self.assertIn("response_mode", props)
             self.assertIn("silent", props["response_mode"]["enum"])
+            self.assertIn("attention", props["response_mode"]["enum"])
 
             called = server._handle(
                 {
@@ -958,6 +1123,8 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(start["lookup_mode"], "auto")
             self.assertEqual(start["response_mode"], "minimal")
             self.assertIn("lookup_hit", start)
+            self.assertEqual(start["read_plan"]["cache_confidence"], "none")
+            self.assertIn("read_files_if_needed", start["read_plan"])
             self.assertNotIn("summary_payload", start)
 
             observe = cache.observe_and_maybe_write(
@@ -972,6 +1139,110 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIsNone(observe.get("lookup_hit"))
             summary = json.loads(cache.session_summary(start["session_id"], output_format="json"))
             self.assertEqual(summary["lookup_count"], 1)
+
+    def test_explore_workflow_read_plan_high_confidence_with_leaf_hits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "planner.py").write_text("def plan_read():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.write(
+                task="planner read flow",
+                files=["src/planner.py"],
+                tags=["planner", "read"],
+                summary="Read planner logic lives in src/planner.py",
+            )
+            start = cache.observe_and_maybe_write(
+                task="update read planner",
+                lookup_query="planner read",
+                thread_id="thread-read-plan",
+                lifecycle_phase="task_start",
+                lookup_mode="auto",
+                response_mode="minimal",
+            )
+            read_plan = start["read_plan"]
+            self.assertEqual(read_plan["cache_confidence"], "high")
+            self.assertTrue(read_plan["recommended_leaf_hits"])
+            self.assertTrue(read_plan["expand_next"])
+            self.assertIn("src/planner.py", read_plan["read_files_if_needed"])
+            self.assertIn("#leaf/", read_plan["recommended_leaf_hits"][0]["citation_uri"])
+
+    def test_auto_write_materializes_semantic_module_test_and_decision_leaves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "reader.py").write_text("def read():\n    return True\n", encoding="utf-8")
+            (root / "src" / "writer.py").write_text("def write():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("semantic auto write")
+            cache.record_session_event(session.session_id, "read_file", {"path": "src/reader.py"})
+            cache.record_session_event(session.session_id, "command", {"command": "python -m pytest tests/test_reader.py -q"})
+            result = cache.end_session(
+                session.session_id,
+                files=["src/reader.py", "src/writer.py"],
+                summary="Decision: default to deterministic read/write leaf extraction for src.",
+            )
+            self.assertIn(result["decision"], {"written", "updated"})
+            self.assertGreaterEqual(result["leaves_written"], 5)
+            self.assertEqual(result["read_plan_ready"], True)
+            self.assertIn("module", result["leaf_kinds"])
+            self.assertIn("test", result["leaf_kinds"])
+            frontmatter, _body = parse_markdown_frontmatter(Path(result["path"]).read_text(encoding="utf-8"))
+            leaf_kinds = {leaf["kind"] for leaf in frontmatter["leaves"]}
+            self.assertIn("summary", leaf_kinds)
+            self.assertIn("file", leaf_kinds)
+            self.assertIn("module", leaf_kinds)
+            self.assertIn("test", leaf_kinds)
+            self.assertIn("decision", leaf_kinds)
+
+    def test_leaf_quality_filter_skips_low_quality_and_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ExploreCache(tmp)
+            leaf = ChunkLeafRecord(
+                id="leaf-1",
+                chunk_id="chunk-1",
+                anchor="leaf-1",
+                title="src/a.py",
+                kind="file",
+                files=["src/a.py"],
+                summary="Useful reusable summary for src/a.py behavior.",
+                evidence="Task: inspect",
+            )
+            duplicate = ChunkLeafRecord(
+                id="leaf-2",
+                chunk_id="chunk-1",
+                anchor="leaf-2",
+                title="src/a.py duplicate",
+                kind="file",
+                files=["src/a.py"],
+                summary="Useful reusable summary for src/a.py behavior.",
+                evidence="Task: inspect",
+            )
+            weak = ChunkLeafRecord(
+                id="leaf-3",
+                chunk_id="chunk-1",
+                anchor="leaf-3",
+                title="weak",
+                kind="file",
+                files=["src/b.py"],
+                summary="too short",
+                evidence="",
+            )
+            filtered, skipped = cache._filter_and_dedupe_leaves([leaf, duplicate, weak])
+            self.assertEqual([item.id for item in filtered], ["leaf-1"])
+            self.assertEqual(skipped, 2)
 
     def test_explore_workflow_silent_response_stays_tiny_without_action(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1026,6 +1297,51 @@ class ExploreCacheTests(unittest.TestCase):
                 lookup_mode="never",
                 response_mode="silent",
             )
+            self.assertIn("write_decision", result)
+            self.assertIn(result["write_decision"]["decision"], {"written", "updated"})
+
+    def test_explore_workflow_attention_response_is_empty_without_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "attention.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.observe_and_maybe_write(
+                task="background heartbeat",
+                thread_id="thread-attention",
+                lifecycle_phase="observe",
+                lookup_mode="never",
+                response_mode="attention",
+            )
+            self.assertEqual(result, {})
+
+    def test_explore_workflow_attention_response_surfaces_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "attention.py").write_text("value = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            result = cache.observe_and_maybe_write(
+                task="attention write",
+                events=[{"type": "read_file", "payload": {"path": "src/attention.py"}}],
+                summary="Attention response flow lives in src/attention.py",
+                auto_end=True,
+                lookup_mode="never",
+                response_mode="attention",
+            )
+            self.assertEqual(result["response_mode"], "attention")
             self.assertIn("write_decision", result)
             self.assertIn(result["write_decision"]["decision"], {"written", "updated"})
 
@@ -1240,6 +1556,80 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("compatibility alias", codex_doc)
         self.assertIn("runtime readiness", codex_doc)
         self.assertIn("response_mode=silent", codex_doc)
+
+    def test_context7_manifest_references_existing_docs(self):
+        manifest = json.loads(Path("context7.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["project"], "Explore Cache")
+        self.assertIn("README.md", manifest["include"])
+        self.assertIn("docs/**/*.md", manifest["include"])
+        self.assertIn("llms.txt", manifest["include"])
+        self.assertIn("explore-cache/", manifest["exclude"])
+        self.assertTrue(any("llms.txt" in rule for rule in manifest["rules"]))
+
+        for doc_path in manifest["docs"]:
+            self.assertTrue(Path(doc_path).exists(), doc_path)
+
+        llms_text = Path("llms.txt").read_text(encoding="utf-8")
+        self.assertIn("./README.md", llms_text)
+        self.assertIn("./docs/index.md", llms_text)
+        self.assertIn("./docs/agent-usage.md", llms_text)
+
+    def test_docs_check_cli_text_and_json(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        text_result = subprocess.run(
+            ["python3", "-m", "explore_cache.cli", "docs", "check", "--project", str(repo_root), "--format", "text"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+        )
+        self.assertIn("Explore Cache docs check", text_result.stdout)
+        self.assertIn("status: ok", text_result.stdout)
+
+        json_result = subprocess.run(
+            ["python3", "-m", "explore_cache.cli", "docs", "check", "--project", str(repo_root), "--format", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+        )
+        payload = json.loads(json_result.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertTrue(any(check["name"] == "context7-docs" for check in payload["checks"]))
+
+    def test_docs_check_cli_reports_missing_entrypoint_and_manifest_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "README.md").write_text(
+                "install-codex explore-workflow explore_workflow lookup_mode=auto response_mode=silent\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "install-codex.md").write_text(
+                "install-codex explore-workflow explore_workflow lookup_mode=auto response_mode=silent\n",
+                encoding="utf-8",
+            )
+            (root / "docs" / "agent-usage.md").write_text(
+                "Claude Code Codex Desktop Codex CLI Cursor Windsurf Copilot Cline Roo Code\n",
+                encoding="utf-8",
+            )
+            (root / "context7.json").write_text(
+                json.dumps({"docs": ["README.md", "docs/missing.md"]}),
+                encoding="utf-8",
+            )
+
+            result = subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "docs", "check", "--project", str(root), "--format", "json"],
+                check=False,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            )
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertTrue(any("llms.txt is missing" in item for item in payload["errors"]))
+            self.assertTrue(any("docs/missing.md" in item for item in payload["errors"]))
 
     def test_codex_config_generation_writes_skill(self):
         with tempfile.TemporaryDirectory() as tmp_project:
@@ -1643,6 +2033,7 @@ class ExploreCacheTests(unittest.TestCase):
                         json.dumps({"tool_name": "shell", "command": "rg -n 'hello' src/a.py src/b.py"}),
                         json.dumps({"tool_name": "apply_patch", "patch": "*** Update File: src/c.py\n"}),
                         json.dumps({"tool_name": "command", "message": "git diff -- src/a.py"}),
+                        json.dumps({"tool_name": "shell", "command": "cat <private>src/private.py</private>"}),
                     ]
                 )
                 + "\n",
@@ -1654,6 +2045,7 @@ class ExploreCacheTests(unittest.TestCase):
             files, has_cache_write = _extract_signals(transcript)
             self.assertFalse(has_cache_write)
             self.assertTrue({"src/a.py", "src/b.py", "src/c.py"}.issubset(files))
+            self.assertNotIn("src/private.py", files)
 
     def test_collect_files_from_events_parses_command_text(self):
         with tempfile.TemporaryDirectory() as tmp:

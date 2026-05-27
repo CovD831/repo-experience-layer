@@ -66,6 +66,55 @@ CREATE INDEX IF NOT EXISTS idx_chunks_created  ON chunks(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chunks_topic    ON chunks(topic_key, status);
 CREATE INDEX IF NOT EXISTS idx_chunks_hash     ON chunks(content_hash, status);
 CREATE INDEX IF NOT EXISTS idx_chunks_invalid  ON chunks(invalidated);
+
+CREATE TABLE IF NOT EXISTS chunk_leaves (
+    id              TEXT PRIMARY KEY,
+    chunk_id        TEXT NOT NULL,
+    anchor          TEXT NOT NULL,
+    title           TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'summary',
+    source_kind     TEXT NOT NULL DEFAULT 'workspace',
+    source_root     TEXT NOT NULL DEFAULT '.',
+    summary         TEXT NOT NULL DEFAULT '',
+    evidence        TEXT NOT NULL DEFAULT '',
+    tags            TEXT NOT NULL DEFAULT '',
+    files           TEXT NOT NULL DEFAULT '',
+    symbols         TEXT NOT NULL DEFAULT '',
+    metadata        TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'fresh',
+    invalidated     INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunk_leaves_fts USING fts5(
+    title, summary, evidence, tags, files, symbols,
+    content='chunk_leaves',
+    content_rowid='rowid'
+);
+
+CREATE TRIGGER IF NOT EXISTS leaf_fts_insert AFTER INSERT ON chunk_leaves BEGIN
+    INSERT INTO chunk_leaves_fts(rowid, title, summary, evidence, tags, files, symbols)
+    VALUES (new.rowid, new.title, new.summary, new.evidence, new.tags, new.files, new.symbols);
+END;
+
+CREATE TRIGGER IF NOT EXISTS leaf_fts_delete AFTER DELETE ON chunk_leaves BEGIN
+    INSERT INTO chunk_leaves_fts(chunk_leaves_fts, rowid, title, summary, evidence, tags, files, symbols)
+    VALUES ('delete', old.rowid, old.title, old.summary, old.evidence, old.tags, old.files, old.symbols);
+END;
+
+CREATE TRIGGER IF NOT EXISTS leaf_fts_update AFTER UPDATE ON chunk_leaves BEGIN
+    INSERT INTO chunk_leaves_fts(chunk_leaves_fts, rowid, title, summary, evidence, tags, files, symbols)
+    VALUES ('delete', old.rowid, old.title, old.summary, old.evidence, old.tags, old.files, old.symbols);
+    INSERT INTO chunk_leaves_fts(rowid, title, summary, evidence, tags, files, symbols)
+    VALUES (new.rowid, new.title, new.summary, new.evidence, new.tags, new.files, new.symbols);
+END;
+
+CREATE INDEX IF NOT EXISTS idx_chunk_leaves_chunk  ON chunk_leaves(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_chunk_leaves_kind   ON chunk_leaves(kind);
+CREATE INDEX IF NOT EXISTS idx_chunk_leaves_source ON chunk_leaves(source_kind, source_root);
+CREATE INDEX IF NOT EXISTS idx_chunk_leaves_status ON chunk_leaves(status, invalidated);
 """
 
 PRAGMAS = [
@@ -87,6 +136,24 @@ class FtsSearchResult:
     score: float
     access_count: int
     created_at: str
+
+
+@dataclass
+class LeafSearchResult:
+    id: str
+    chunk_id: str
+    anchor: str
+    title: str
+    kind: str
+    source_kind: str
+    source_root: str
+    summary: str
+    evidence: str
+    tags: list[str]
+    files: list[str]
+    symbols: list[str]
+    status: str
+    score: float
 
 
 class SqliteStore:
@@ -191,6 +258,55 @@ class SqliteStore:
             for row in rows
         ]
 
+    def search_leaves(
+        self,
+        query: str,
+        limit: int = 10,
+        source_kind: str | None = None,
+        bm25_floor: float = FTS_BM25_FLOOR,
+    ) -> list[LeafSearchResult]:
+        """FTS5 search over fine-grained chunk leaves."""
+        fts_query = _sanitize_fts(query)
+        sql = """
+            SELECT l.id, l.chunk_id, l.anchor, l.title, l.kind,
+                   l.source_kind, l.source_root, l.summary, l.evidence,
+                   l.tags, l.files, l.symbols, l.status, fts.rank
+            FROM chunk_leaves_fts fts
+            JOIN chunk_leaves l ON l.rowid = fts.rowid
+            WHERE chunk_leaves_fts MATCH ?
+              AND l.invalidated = 0
+        """
+        params: list[Any] = [fts_query]
+        if source_kind:
+            sql += " AND l.source_kind = ?"
+            params.append(source_kind)
+        sql += " ORDER BY fts.rank LIMIT ?"
+        params.append(limit)
+        rows = self.conn.execute(sql, params).fetchall()
+        results: list[LeafSearchResult] = []
+        for row in rows:
+            if row["rank"] is not None and row["rank"] < bm25_floor:
+                continue
+            results.append(
+                LeafSearchResult(
+                    id=row["id"],
+                    chunk_id=row["chunk_id"],
+                    anchor=row["anchor"],
+                    title=row["title"],
+                    kind=row["kind"],
+                    source_kind=row["source_kind"],
+                    source_root=row["source_root"],
+                    summary=row["summary"],
+                    evidence=row["evidence"],
+                    tags=json.loads(row["tags"]) if row["tags"] else [],
+                    files=json.loads(row["files"]) if row["files"] else [],
+                    symbols=json.loads(row["symbols"]) if row["symbols"] else [],
+                    status=row["status"],
+                    score=float(row["rank"]) if row["rank"] is not None else 0.0,
+                )
+            )
+        return results
+
     # -- Write --
 
     def upsert_chunk(
@@ -253,6 +369,49 @@ class SqliteStore:
             )
             self.conn.commit()
         return chunk_id
+
+    def replace_chunk_leaves(
+        self,
+        chunk_id: str,
+        leaves: list[Any],
+        *,
+        created_at: str,
+        updated_at: str,
+        status: str = "fresh",
+        invalidated: bool = False,
+    ) -> int:
+        """Replace the materialized leaf index for a chunk."""
+        self.conn.execute("DELETE FROM chunk_leaves WHERE chunk_id = ?", [chunk_id])
+        for leaf in leaves:
+            leaf_dict = leaf.to_dict() if hasattr(leaf, "to_dict") else dict(leaf)
+            self.conn.execute(
+                """INSERT OR REPLACE INTO chunk_leaves
+                    (id, chunk_id, anchor, title, kind, source_kind, source_root,
+                     summary, evidence, tags, files, symbols, metadata,
+                     created_at, updated_at, status, invalidated)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    leaf_dict["id"],
+                    leaf_dict.get("chunk_id", chunk_id),
+                    leaf_dict.get("anchor", leaf_dict["id"]),
+                    leaf_dict.get("title", ""),
+                    leaf_dict.get("kind", "summary"),
+                    leaf_dict.get("source_kind", "workspace"),
+                    leaf_dict.get("source_root", "."),
+                    leaf_dict.get("summary", ""),
+                    leaf_dict.get("evidence", ""),
+                    json.dumps(leaf_dict.get("tags", [])),
+                    json.dumps(leaf_dict.get("files", [])),
+                    json.dumps(leaf_dict.get("symbols", [])),
+                    json.dumps(leaf_dict.get("metadata", {})),
+                    created_at,
+                    updated_at,
+                    status,
+                    1 if invalidated else 0,
+                ],
+            )
+        self.conn.commit()
+        return len(leaves)
 
     def _check_deduplicate(
         self, content_hash: str, topic_key: str | None
@@ -368,8 +527,15 @@ class SqliteStore:
                         last_accessed,
                     ],
                 )
+            self.replace_chunk_leaves(
+                chunk_id,
+                getattr(chunk, "leaves", []),
+                created_at=created_at,
+                updated_at=updated_at,
+                status=status,
+                invalidated=bool(invalidated),
+            )
             count += 1
-        self.conn.commit()
         return count
 
     def stats(self) -> dict[str, Any]:

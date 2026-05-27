@@ -38,5 +38,8 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 1. Restart Windsurf
 2. Check MCP panel for "explore-cache" connection status
 
+## Agent docs
+Windsurf agents should start from `llms.txt`, then use `docs/agent-usage.md` for the required start/wrap-up workflow.
+
 ## Notes
-- Windsurf does not have hook support. Call `explore-workflow` at session end with `auto_end: true`.
+- Windsurf does not have hook support. Call `explore-workflow` at task start, then call it again at session end with `auto_end: true` when reusable understanding was formed.

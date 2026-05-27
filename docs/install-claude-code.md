@@ -24,8 +24,13 @@ claude mcp list
 ```
 You should see `explore-cache` with a connected status.
 
+## Agent docs
+When Claude Code needs project guidance, start from `llms.txt`, then use `docs/agent-usage.md` for client behavior and `docs/architecture.md` for implementation context.
+
 ## Auto-capture
-Claude Code hooks are configured in `.claude/settings.json`. At session end, the Stop/SessionEnd hooks automatically scan your transcript for files read and write cache chunks when you read 3+ files with useful findings. No manual action needed.
+Claude Code is the most automatic Explore Cache path. Hooks configured in `.claude/settings.json` scan transcripts at Stop/SessionEnd and write cache chunks when the exploration is useful. No manual action is usually needed.
+
+Manual `write` remains available for high-quality summaries or hook fallback.
 
 ## Troubleshooting
 - **Server not connecting**: Run `explore-cache-mcp --project .` manually to check for errors

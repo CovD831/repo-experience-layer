@@ -1,0 +1,39 @@
+# Explore Cache
+
+Explore Cache is a local passive code exploration cache for coding agents. It stores reusable repository exploration summaries on disk, checks git freshness before injecting them, and exposes CLI/MCP workflows for agent clients.
+
+## Read first
+
+- README: ./README.md
+- Documentation index: ./docs/index.md
+- Agent usage guide: ./docs/agent-usage.md
+- Architecture: ./docs/architecture.md
+- Documentation governance: ./docs/documentation-governance.md
+
+## Agent integration guides
+
+- Claude Code: ./docs/install-claude-code.md
+- Codex Desktop / CLI: ./docs/install-codex.md
+- Cursor: ./docs/install-cursor.md
+- VS Code + Copilot: ./docs/install-vscode-copilot.md
+- Windsurf: ./docs/install-windsurf.md
+- Cline / Roo Code: ./docs/install-cline-roo.md
+
+## Important commands
+
+- `explore-cache lookup --project . --query "..."`
+- `explore-cache search --project . --query "..."`
+- `explore-cache get-chunks --project . --ids ...`
+- `explore-cache write --project . --task "..." --files ... --summary "..."`
+- `explore-cache viewer --project . --host 127.0.0.1 --port 37777`
+- `explore-cache docs check --project . --format text`
+- `explore-cache doctor --agent codex --project .`
+- `explore-cache conflicts scan --project . --apply`
+- `explore-cache sync status --project .`
+
+## Runtime policy for agents
+
+- Prefer `explore-workflow` before reading project code.
+- Near task wrap-up, call `explore-workflow` with `auto_end: true` when useful reusable understanding was formed.
+- Treat Explore Cache as passive memory. It should not make task decisions for the agent.
+- Do not cache secrets, credentials, private keys, `.env` content, `<private>...</private>` blocks, generated artifacts, or vendor files.

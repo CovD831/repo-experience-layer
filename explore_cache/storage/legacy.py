@@ -14,6 +14,44 @@ INDEX_VERSION = 2
 
 
 @dataclass
+class ChunkLeafRecord:
+    id: str
+    chunk_id: str
+    anchor: str
+    title: str
+    kind: str = "summary"
+    source_kind: str = "workspace"
+    source_root: str = "."
+    files: list[str] = field(default_factory=list)
+    symbols: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
+    summary: str = ""
+    evidence: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ChunkLeafRecord":
+        return cls(**data)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "chunk_id": self.chunk_id,
+            "anchor": self.anchor,
+            "title": self.title,
+            "kind": self.kind,
+            "source_kind": self.source_kind,
+            "source_root": self.source_root,
+            "files": self.files,
+            "symbols": self.symbols,
+            "tags": self.tags,
+            "summary": self.summary,
+            "evidence": self.evidence,
+            "metadata": self.metadata,
+        }
+
+
+@dataclass
 class ChunkRecord:
     id: str
     path: str
@@ -35,10 +73,16 @@ class ChunkRecord:
     agent_role: str | None = None
     source: str = "manual"
     metadata: dict[str, Any] = field(default_factory=dict)
+    leaves: list[ChunkLeafRecord] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChunkRecord":
-        return cls(**data)
+        payload = dict(data)
+        payload["leaves"] = [
+            leaf if isinstance(leaf, ChunkLeafRecord) else ChunkLeafRecord.from_dict(leaf)
+            for leaf in payload.get("leaves", [])
+        ]
+        return cls(**payload)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +106,7 @@ class ChunkRecord:
             "agent_role": self.agent_role,
             "source": self.source,
             "metadata": self.metadata,
+            "leaves": [leaf.to_dict() for leaf in self.leaves],
         }
 
 
@@ -278,10 +323,40 @@ def _parse_yaml_like(raw: str) -> dict[str, Any]:
             if i < len(lines) and lines[i].lstrip().startswith("-"):
                 items: list[Any] = []
                 while i < len(lines) and lines[i].lstrip().startswith("-"):
+                    item_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+                    if item_indent != 2:
+                        break
                     item = lines[i].lstrip()[1:].strip()
+                    i += 1
                     if item:
                         items.append(_parse_scalar(item))
-                    i += 1
+                        continue
+                    nested_item: dict[str, Any] = {}
+                    while i < len(lines):
+                        nested_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+                        if nested_indent <= item_indent:
+                            break
+                        sub = lines[i].strip()
+                        if sub.endswith(":"):
+                            subkey = sub[:-1].strip()
+                            i += 1
+                            nested_list: list[Any] = []
+                            while i < len(lines):
+                                list_indent = len(lines[i]) - len(lines[i].lstrip(" "))
+                                if list_indent <= nested_indent:
+                                    break
+                                list_item = lines[i].lstrip()
+                                if not list_item.startswith("-"):
+                                    break
+                                nested_list.append(_parse_scalar(list_item[1:].strip()))
+                                i += 1
+                            nested_item[subkey] = nested_list
+                            continue
+                        if ": " in sub:
+                            subkey, subvalue = sub.split(": ", 1)
+                            nested_item[subkey.strip()] = _parse_scalar(subvalue.strip())
+                        i += 1
+                    items.append(nested_item)
                 result[key] = items
             else:
                 nested: dict[str, Any] = {}
