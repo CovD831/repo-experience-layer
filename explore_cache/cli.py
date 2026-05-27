@@ -222,7 +222,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("verify")
     p.add_argument("--project", default=".")
-    p.add_argument("--scenario", choices=["full", "quiet", "recall"], default="full")
+    p.add_argument(
+        "--scenario",
+        choices=["full", "quiet", "recall", "cold-start", "warm-cache", "stale-graph", "codex-desktop"],
+        default="full",
+    )
     p.add_argument("--format", choices=["json", "text"], default="json")
 
     p = sub.add_parser("conflicts")

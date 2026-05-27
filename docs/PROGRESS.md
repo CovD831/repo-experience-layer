@@ -43,6 +43,9 @@
   - [x] doctor 输出 diagnostics/action plan，解释 runtime、approval、Skill/plugin/marketplace/heartbeat、workflow adoption 和 wrap-up 缺口
   - [x] install-codex 完整 bundle 可生成全局 MCP、项目 Skill、repo plugin、marketplace 和 heartbeat template，并被 doctor 识别
   - [x] MCP smoke 验证 Desktop task_start 与 silent wrap_up 可在同一 thread 上闭环
-- [ ] Big Update 9: Effectiveness Metrics & Evaluation
+- [x] Big Update 9: Effectiveness Metrics & Evaluation
+  - [x] report/stats 增加 effectiveness summary，覆盖 read_plan 推荐/采纳估算、重复读、saved token 估算质量、auto-write skip 和缓存可信度
+  - [x] verify scenarios 增加 cold-start、warm-cache、stale-graph、codex-desktop
+  - [x] viewer 增加 `/api/effectiveness` 和 cache trust 展示
 - [ ] Big Update 10: Cache Quality Governance
 - [ ] Big Update 11: Cross-Repo / Reference Context

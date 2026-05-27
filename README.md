@@ -48,6 +48,7 @@ explore-cache write --project /path/to/repo \
 - **冲突检测**：扫描并裁决相互冲突、重复或相关的缓存块。
 - **Git sync**：通过压缩 JSONL + manifest 在机器间导出、导入缓存。
 - **可观测性报告**：`report` / `stats` 汇总 auto-read、auto-write、leaf quality、graph health、relations 和 session health。
+- **效果评估**：`report` / `stats` 暴露 effectiveness，估算 read_plan 可采纳率、重复读减少、saved token 质量和当前缓存可信度。
 - **质量维护建议**：`quality plan` 生成可执行维护建议，`quality apply` 只执行 graph refresh 和 pending relation creation 等低风险动作。
 - **只读 Viewer**：手动启动本地 viewer 查看 observability cards、status、chunks、sessions、relations。
 - **文档 freshness**：`explore-cache docs check` 检查 agent 入口、manifest 和关键安装文档是否同步。
@@ -95,6 +96,7 @@ explore-cache get-chunks --project . --ids chunk-id
 explore-cache graph index --project . --files explore_cache/core.py
 explore-cache graph symbols --project . --query ExploreCache
 explore-cache graph impact --project . --query observe_and_maybe_write
+explore-cache verify --project . --scenario warm-cache --format json
 explore-cache viewer --project . --host 127.0.0.1 --port 37777
 
 # 质量维护建议

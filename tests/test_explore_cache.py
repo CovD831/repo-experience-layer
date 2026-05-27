@@ -125,6 +125,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("observability", report)
             self.assertEqual(report["observability"]["auto_read"]["lookup_count"], 0)
             self.assertEqual(report["observability"]["graph_health"]["indexed_files"], 0)
+            self.assertIn("effectiveness", report)
+            self.assertEqual(report["effectiveness"]["summary"]["cache_trust"], "low")
+            self.assertEqual(report["effectiveness"]["saved_tokens"]["quality"], "none")
 
     def test_report_observability_tracks_graph_leaf_and_stale_health(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,6 +170,68 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(observability["graph_health"]["stale_files"], 1)
             self.assertIn("stale_graph_files", observability["top_warnings"])
             self.assertIn("observability_summary", json.loads(cache.stats("json")))
+
+    def test_report_effectiveness_tracks_read_plan_adoption_and_repeated_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "service.py").write_text(
+                "def service_entry():\n"
+                "    return helper()\n\n"
+                "def helper():\n"
+                "    return True\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.write(
+                "service cache",
+                ["src/service.py"],
+                tags=["service"],
+                summary="service_entry behavior lives in src/service.py",
+            )
+            start = cache.observe_and_maybe_write(
+                task="inspect service_entry",
+                lookup_query="service_entry service.py",
+                lifecycle_phase="task_start",
+                lookup_mode="auto",
+                response_mode="minimal",
+            )
+            cache.observe_and_maybe_write(
+                session_id=start["session_id"],
+                events=[
+                    {"type": "read_file", "payload": {"path": "src/service.py"}},
+                    {"type": "read_file", "payload": {"path": "src/service.py"}},
+                ],
+                files=["src/service.py"],
+                lookup_mode="never",
+                response_mode="minimal",
+            )
+            cache.end_session(
+                start["session_id"],
+                files=["src/service.py"],
+                summary="service_entry behavior was confirmed in src/service.py.",
+            )
+
+            report = json.loads(cache.report("json"))
+            effectiveness = report["effectiveness"]
+            self.assertGreaterEqual(effectiveness["read_plan"]["read_plan_count"], 1)
+            self.assertGreaterEqual(effectiveness["read_plan"]["actionable_count"], 1)
+            self.assertGreaterEqual(effectiveness["read_plan"]["observed_adoptions"], 1)
+            self.assertGreaterEqual(effectiveness["repeat_reads"]["repeated_read_events"], 1)
+            self.assertEqual(effectiveness["saved_tokens"]["quality"], "high")
+            self.assertIn(effectiveness["health"]["judgment"], {"low", "medium", "high"})
+            stats = json.loads(cache.stats("json"))
+            self.assertIn("effectiveness_summary", stats)
+            self.assertEqual(
+                stats["effectiveness_summary"]["saved_token_estimate_quality"],
+                effectiveness["summary"]["saved_token_estimate_quality"],
+            )
 
     def test_quality_plan_empty_cache_has_no_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1195,6 +1260,12 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(report_status, 200)
             self.assertEqual(report_type, "application/json; charset=utf-8")
             self.assertIn("observability", json.loads(report_body))
+            self.assertIn("effectiveness", json.loads(report_body))
+
+            effectiveness_body, effectiveness_type, effectiveness_status = viewer_payload(cache, "/api/effectiveness")
+            self.assertEqual(effectiveness_status, 200)
+            self.assertEqual(effectiveness_type, "application/json; charset=utf-8")
+            self.assertIn("summary", json.loads(effectiveness_body))
 
             quality_body, _quality_type, quality_status = viewer_payload(cache, "/api/quality")
             self.assertEqual(quality_status, 200)
@@ -2928,6 +2999,40 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("after", payload)
             self.assertIn("delta", payload)
             self.assertIn("scenario_result", payload)
+            self.assertIn("effectiveness", payload["delta"])
+
+    def test_verify_effect_runs_big_update_9_benchmark_scenarios(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "bench.py").write_text("def bench_entry():\n    return True\n", encoding="utf-8")
+            (root / "README.md").write_text("benchmark repo\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.graph_index(files=["src/bench.py"])
+            cache.write(
+                "bench warm cache",
+                ["src/bench.py"],
+                tags=["bench"],
+                summary="bench_entry behavior lives in src/bench.py.",
+            )
+
+            for scenario in ["cold-start", "warm-cache", "stale-graph", "codex-desktop"]:
+                payload = json.loads(cache.verify_effect(scenario, output_format="json"))
+                self.assertEqual(payload["scenario"], scenario)
+                self.assertIn("baseline", payload)
+                self.assertIn("after", payload)
+                self.assertIn("delta", payload)
+                self.assertEqual(payload["scenario_result"]["scenario"], scenario)
+                self.assertIn("effectiveness", payload["delta"])
+            desktop = json.loads(cache.verify_effect("codex-desktop", output_format="json"))
+            self.assertTrue(desktop["scenario_result"]["same_session"])
 
     def test_subagent_session_parent_link(self):
         with tempfile.TemporaryDirectory() as tmp:

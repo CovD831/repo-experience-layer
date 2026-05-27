@@ -76,9 +76,9 @@ Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到
 
 ### Big Update 9：Effectiveness Metrics & Evaluation
 
-- 新增 effectiveness report：read_plan 采纳率、重复读文件减少量、saved token 估算质量、auto-write skip 原因拆解。
-- 增加可重复 benchmark scenarios：cold start、warm cache、stale graph、Codex Desktop workflow。
-- report/stats/viewer 展示“当前项目缓存是否值得信”的健康判断。
+- [x] 新增 effectiveness report：read_plan 采纳率、重复读文件减少量、saved token 估算质量、auto-write skip 原因拆解。
+- [x] 增加可重复 benchmark scenarios：cold start、warm cache、stale graph、Codex Desktop workflow。
+- [x] report/stats/viewer 展示“当前项目缓存是否值得信”的健康判断。
 - 验收：维护者能用一条 report 判断本项目缓存效果、风险和下一步动作。
 
 ### Big Update 10：Cache Quality Governance

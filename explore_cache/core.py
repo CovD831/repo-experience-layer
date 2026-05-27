@@ -1038,6 +1038,7 @@ class ExploreCache:
             "hot_chunks": hot_chunks[:5],
         }
         observability = self._observability_report(index=index)
+        effectiveness = self._effectiveness_report(index=index, observability=observability)
         payload["observability_summary"] = {
             "auto_read_hit_rate": observability["auto_read"]["hit_rate"],
             "auto_write_success_rate": observability["auto_write"]["success_rate"],
@@ -1046,6 +1047,7 @@ class ExploreCache:
             "graph_missing_files": observability["graph_health"]["missing_files"],
             "top_warnings": observability["top_warnings"],
         }
+        payload["effectiveness_summary"] = effectiveness["summary"]
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         lines = [
@@ -1060,6 +1062,7 @@ class ExploreCache:
             f"freshness: {json.dumps(freshness, ensure_ascii=False, sort_keys=True)}",
             f"source_counts: {json.dumps(source_counts, ensure_ascii=False, sort_keys=True)}",
             f"observability_summary: {json.dumps(payload['observability_summary'], ensure_ascii=False, sort_keys=True)}",
+            f"effectiveness_summary: {json.dumps(payload['effectiveness_summary'], ensure_ascii=False, sort_keys=True)}",
             "hot_chunks:",
         ]
         for chunk in hot_chunks[:5]:
@@ -1147,6 +1150,7 @@ class ExploreCache:
             duplicate_groups=duplicate_groups,
             relation_candidate_count=len(self.relations.scan_candidates(self, max_insert=50, apply=False)),
         )
+        payload["effectiveness"] = self._effectiveness_report(index=index, observability=payload["observability"])
 
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -1164,6 +1168,7 @@ class ExploreCache:
             f"duplicate_group_count: {payload['duplicate_group_count']}",
             f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
             f"observability: {json.dumps(payload['observability']['summary'], ensure_ascii=False, sort_keys=True)}",
+            f"effectiveness: {json.dumps(payload['effectiveness']['summary'], ensure_ascii=False, sort_keys=True)}",
         ]
         if sample_report:
             lines.extend(
@@ -1257,6 +1262,221 @@ class ExploreCache:
             "relations_quality": relations_quality,
             "session_health": session_health,
             "top_warnings": top_warnings,
+        }
+
+    def _effectiveness_report(
+        self,
+        *,
+        index: IndexData | None = None,
+        sessions: list[SessionRecord] | None = None,
+        observability: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        index = index or self._load_index()
+        sessions = sessions or self._load_all_sessions()
+        observability = observability or self._observability_report(index=index)
+        read_plan = self._effectiveness_read_plan(sessions)
+        repeat_reads = self._effectiveness_repeat_reads(sessions)
+        saved_tokens = self._effectiveness_saved_tokens(sessions)
+        auto_write = observability.get("auto_write", {})
+        health = self._effectiveness_health(
+            observability=observability,
+            read_plan=read_plan,
+            repeat_reads=repeat_reads,
+            saved_tokens=saved_tokens,
+            chunks=len(index.chunks),
+        )
+        return {
+            "summary": {
+                "cache_trust": health["judgment"],
+                "read_plan_recommendation_rate": read_plan["recommendation_rate"],
+                "read_plan_observed_adoption_rate": read_plan["observed_adoption_rate"],
+                "estimated_saved_tokens_total": saved_tokens["estimated_saved_tokens_total"],
+                "saved_token_estimate_quality": saved_tokens["quality"],
+                "repeated_read_reduction_estimate": repeat_reads["reduction_estimate"],
+                "auto_write_top_skip_reason": auto_write.get("top_skip_reason"),
+            },
+            "read_plan": read_plan,
+            "repeat_reads": repeat_reads,
+            "saved_tokens": saved_tokens,
+            "auto_write_skip_reasons": auto_write.get("skip_reasons", {}),
+            "health": health,
+        }
+
+    def _effectiveness_read_plan(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        total = 0
+        actionable = 0
+        observed_adoptions = 0
+        recommended_files_total = 0
+        next_actions: dict[str, int] = {}
+        confidence: dict[str, int] = {}
+        for session in sessions:
+            session_files = {self._normalize_project_relpath(file) for file in session.files}
+            for event in session.events:
+                if event.get("type") != "read_plan":
+                    continue
+                payload = event.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
+                total += 1
+                action = str(payload.get("next_action") or "unknown")
+                next_actions[action] = next_actions.get(action, 0) + 1
+                cache_confidence = str(payload.get("cache_confidence") or "unknown")
+                confidence[cache_confidence] = confidence.get(cache_confidence, 0) + 1
+                if action in {"use_cache", "read_suggested_files", "expand_context"}:
+                    actionable += 1
+                recommended_files = [
+                    self._normalize_project_relpath(file)
+                    for file in payload.get("read_files_if_needed_files") or []
+                    if isinstance(file, str)
+                ]
+                recommended_files_total += len(recommended_files)
+                if recommended_files and session_files.intersection(recommended_files):
+                    observed_adoptions += 1
+                elif action == "use_cache":
+                    observed_adoptions += 1
+        return {
+            "read_plan_count": total,
+            "actionable_count": actionable,
+            "recommendation_rate": 0.0 if total == 0 else actionable / total,
+            "observed_adoptions": observed_adoptions,
+            "observed_adoption_rate": 0.0 if actionable == 0 else observed_adoptions / actionable,
+            "recommended_files_total": recommended_files_total,
+            "next_actions": next_actions,
+            "cache_confidence": confidence,
+        }
+
+    def _effectiveness_repeat_reads(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        read_events = 0
+        file_counts: dict[str, int] = {}
+        repeated_within_sessions = 0
+        for session in sessions:
+            session_counts: dict[str, int] = {}
+            for event in session.events:
+                if event.get("type") not in {"read_file", "read"}:
+                    continue
+                for file in self._collect_files_from_events([event]):
+                    rel = self._normalize_project_relpath(file)
+                    if is_sensitive_path(rel):
+                        continue
+                    read_events += 1
+                    file_counts[rel] = file_counts.get(rel, 0) + 1
+                    session_counts[rel] = session_counts.get(rel, 0) + 1
+            repeated_within_sessions += sum(max(0, count - 1) for count in session_counts.values())
+        repeated_across_sessions = sum(max(0, count - 1) for count in file_counts.values())
+        lookup_hits = 0
+        for session in sessions:
+            for event in session.events:
+                payload = event.get("payload") or {}
+                if event.get("type") == "lookup" and isinstance(payload, dict) and int(payload.get("result_count", 0) or 0) > 0:
+                    lookup_hits += 1
+        reduction_estimate = min(repeated_across_sessions, lookup_hits)
+        repeated_files = sorted(
+            ({"file": file, "reads": count} for file, count in file_counts.items() if count > 1),
+            key=lambda item: (-item["reads"], item["file"]),
+        )
+        return {
+            "read_events": read_events,
+            "unique_files_read": len(file_counts),
+            "repeated_read_events": repeated_across_sessions,
+            "repeated_within_sessions": repeated_within_sessions,
+            "lookup_hits": lookup_hits,
+            "reduction_estimate": reduction_estimate,
+            "top_repeated_files": repeated_files[:10],
+        }
+
+    def _effectiveness_saved_tokens(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        estimated_total = 0.0
+        lookup_events = 0
+        events_with_estimates = 0
+        source_token_total = 0.0
+        lookup_token_total = 0.0
+        for session in sessions:
+            for event in session.events:
+                payload = event.get("payload") or {}
+                if event.get("type") != "lookup" or not isinstance(payload, dict):
+                    continue
+                lookup_events += 1
+                saved = float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
+                estimated_total += saved
+                if payload.get("estimated_source_tokens") is not None and payload.get("estimated_lookup_tokens") is not None:
+                    events_with_estimates += 1
+                    source_token_total += float(payload.get("estimated_source_tokens", 0.0) or 0.0)
+                    lookup_token_total += float(payload.get("estimated_lookup_tokens", 0.0) or 0.0)
+        coverage = 0.0 if lookup_events == 0 else events_with_estimates / lookup_events
+        if lookup_events == 0:
+            quality = "none"
+        elif coverage >= 0.8 and source_token_total > 0:
+            quality = "high"
+        elif coverage >= 0.4 or estimated_total > 0:
+            quality = "medium"
+        else:
+            quality = "low"
+        return {
+            "estimated_saved_tokens_total": estimated_total,
+            "lookup_events": lookup_events,
+            "events_with_token_estimates": events_with_estimates,
+            "estimate_coverage": coverage,
+            "estimated_source_tokens_total": source_token_total,
+            "estimated_lookup_tokens_total": lookup_token_total,
+            "quality": quality,
+        }
+
+    def _effectiveness_health(
+        self,
+        *,
+        observability: dict[str, Any],
+        read_plan: dict[str, Any],
+        repeat_reads: dict[str, Any],
+        saved_tokens: dict[str, Any],
+        chunks: int,
+    ) -> dict[str, Any]:
+        reasons: list[str] = []
+        next_actions: list[str] = []
+        auto_read = observability.get("auto_read", {})
+        auto_write = observability.get("auto_write", {})
+        graph_health = observability.get("graph_health", {})
+        warnings = list(observability.get("top_warnings", []))
+        score = 0
+        if chunks > 0:
+            score += 20
+        else:
+            reasons.append("no_chunks")
+            next_actions.append("build_warm_cache")
+        if auto_read.get("hit_rate", 0.0) >= 0.3:
+            score += 20
+        else:
+            reasons.append("auto_read_hit_rate_low")
+            next_actions.append("use_explore_workflow_at_task_start")
+        if read_plan.get("recommendation_rate", 0.0) >= 0.5:
+            score += 20
+        else:
+            reasons.append("read_plan_actionable_rate_low")
+        if auto_write.get("success_rate", 0.0) >= 0.25:
+            score += 15
+        else:
+            reasons.append("auto_write_success_rate_low")
+            next_actions.append("inspect_auto_write_skip_reasons")
+        if graph_health.get("missing_files", 0) == 0 and graph_health.get("stale_files", 0) == 0:
+            score += 15
+        else:
+            reasons.append("graph_needs_refresh")
+            next_actions.append("run_quality_plan_or_graph_refresh")
+        if saved_tokens.get("quality") in {"high", "medium"}:
+            score += 10
+        else:
+            reasons.append("saved_token_estimates_sparse")
+        if score >= 75 and not warnings:
+            judgment = "high"
+        elif score >= 45:
+            judgment = "medium"
+        else:
+            judgment = "low"
+        return {
+            "judgment": judgment,
+            "score": score,
+            "reasons": reasons[:8],
+            "warnings": warnings[:8],
+            "next_actions": sorted(set(next_actions))[:8],
         }
 
     def quality_plan(self, *, max_actions: int = 50, output_format: str = "json") -> str:
@@ -1643,11 +1863,15 @@ class ExploreCache:
                 graph_stats[key] += int(write_result.get(key, 0) or 0)
         attempts = sum(decisions.values())
         success = decisions.get("written", 0) + decisions.get("updated", 0)
+        top_skip_reason = None
+        if skip_reasons:
+            top_skip_reason = sorted(skip_reasons.items(), key=lambda item: (-item[1], item[0]))[0][0]
         return {
             "attempts": attempts,
             "decisions": decisions,
             "success_rate": 0.0 if attempts == 0 else success / attempts,
             "skip_reasons": skip_reasons,
+            "top_skip_reason": top_skip_reason,
             **graph_stats,
         }
 
@@ -1994,6 +2218,7 @@ class ExploreCache:
             "recommended_symbols": len(read_plan.get("recommended_symbols") or []),
             "impact_files": len(read_plan.get("impact_files") or []),
             "read_files_if_needed": len(read_plan.get("read_files_if_needed") or []),
+            "read_files_if_needed_files": list(read_plan.get("read_files_if_needed") or [])[:8],
             "expand_next": len(read_plan.get("expand_next") or []),
         }
 
@@ -2481,6 +2706,10 @@ class ExploreCache:
                 "hit_rate": after_stats["hit_rate"] - before_stats["hit_rate"],
                 "auto_write_success_rate": after_stats["auto_write_success_rate"] - before_stats["auto_write_success_rate"],
                 "estimated_saved_tokens_total": after_stats["estimated_saved_tokens_total"] - before_stats["estimated_saved_tokens_total"],
+                "effectiveness": self._effectiveness_delta(
+                    before_stats.get("effectiveness_summary", {}),
+                    after_stats.get("effectiveness_summary", {}),
+                ),
             },
         }
         if output_format == "json":
@@ -2491,8 +2720,28 @@ class ExploreCache:
             f"hit_rate_delta: {payload['delta']['hit_rate']:.3f}",
             f"auto_write_success_rate_delta: {payload['delta']['auto_write_success_rate']:.3f}",
             f"estimated_saved_tokens_total_delta: {payload['delta']['estimated_saved_tokens_total']}",
+            f"effectiveness_delta: {json.dumps(payload['delta']['effectiveness'], ensure_ascii=False, sort_keys=True)}",
         ]
         return "\n".join(lines) + "\n"
+
+    def _effectiveness_delta(self, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+        numeric_keys = {
+            "read_plan_recommendation_rate",
+            "read_plan_observed_adoption_rate",
+            "estimated_saved_tokens_total",
+            "repeated_read_reduction_estimate",
+        }
+        delta: dict[str, Any] = {}
+        for key in numeric_keys:
+            delta[key] = float(after.get(key, 0.0) or 0.0) - float(before.get(key, 0.0) or 0.0)
+        if before.get("cache_trust") != after.get("cache_trust"):
+            delta["cache_trust_change"] = {"before": before.get("cache_trust"), "after": after.get("cache_trust")}
+        if before.get("saved_token_estimate_quality") != after.get("saved_token_estimate_quality"):
+            delta["saved_token_estimate_quality_change"] = {
+                "before": before.get("saved_token_estimate_quality"),
+                "after": after.get("saved_token_estimate_quality"),
+            }
+        return delta
 
     def _load_index(self, create_if_missing: bool = True) -> IndexData:
         if not self.index_path.exists():
@@ -4219,11 +4468,125 @@ class ExploreCache:
         }
 
     def _run_verification_scenario(self, scenario: str) -> dict[str, Any]:
+        if scenario == "cold-start":
+            return self._run_cold_start_scenario()
+        if scenario == "warm-cache":
+            return self._run_warm_cache_scenario()
+        if scenario == "stale-graph":
+            return self._run_stale_graph_scenario()
+        if scenario == "codex-desktop":
+            return self._run_codex_desktop_scenario()
         if scenario == "quiet":
             return self._run_quiet_scenario()
         if scenario == "recall":
             return self._run_recall_scenario()
         return self._run_full_scenario()
+
+    def _run_cold_start_scenario(self) -> dict[str, Any]:
+        result = self.observe_and_maybe_write(
+            task="benchmark cold start",
+            lookup_query="benchmark-cold-start-no-prior-cache",
+            lifecycle_phase="task_start",
+            lookup_mode="auto",
+            response_mode="minimal",
+        )
+        return {
+            "scenario": "cold-start",
+            "session_id": result.get("session_id"),
+            "lookup_hit": result.get("lookup_hit"),
+            "read_plan": result.get("read_plan"),
+            "expected": "no_match_or_low_confidence",
+        }
+
+    def _run_warm_cache_scenario(self) -> dict[str, Any]:
+        index = self._load_index()
+        chunk = next(iter(index.chunks.values()), None)
+        if not chunk:
+            seed_file = "README.md" if (self.project_root / "README.md").is_file() else None
+            if not seed_file:
+                candidates = [path for path in self.project_root.rglob("*") if path.is_file() and not is_sensitive_path(path.relative_to(self.project_root).as_posix())]
+                seed_file = candidates[0].relative_to(self.project_root).as_posix() if candidates else None
+            if seed_file:
+                self.write(
+                    "benchmark warm cache seed",
+                    [seed_file],
+                    tags=["benchmark", "warm-cache"],
+                    summary=f"Benchmark warm cache seed for {seed_file}.",
+                )
+                index = self._load_index()
+                chunk = next(iter(index.chunks.values()), None)
+        if not chunk:
+            return {"scenario": "warm-cache", "skipped": True, "reason": "no_seed_file"}
+        query = self._benchmark_query(chunk) or "benchmark warm cache"
+        result = self.observe_and_maybe_write(
+            task="benchmark warm cache",
+            lookup_query=query,
+            lifecycle_phase="task_start",
+            lookup_mode="auto",
+            response_mode="minimal",
+        )
+        return {
+            "scenario": "warm-cache",
+            "query": query,
+            "chunk_id": chunk.id,
+            "session_id": result.get("session_id"),
+            "lookup_hit": result.get("lookup_hit"),
+            "read_plan": result.get("read_plan"),
+        }
+
+    def _run_stale_graph_scenario(self) -> dict[str, Any]:
+        index = self._load_index()
+        sessions = self._load_all_sessions()
+        graph_health = self._observability_graph_health(index, sessions)
+        target_files = list(graph_health.get("stale_file_paths") or graph_health.get("missing_file_paths") or [])
+        if not target_files:
+            known = self._known_graph_files(index, sessions)
+            target_files = known[:1]
+        if not target_files:
+            return {
+                "scenario": "stale-graph",
+                "skipped": True,
+                "reason": "no_indexable_graph_candidate",
+                "graph_health": graph_health,
+            }
+        before_status = {file: self._graph_file_status(file) for file in target_files}
+        index_result = json.loads(self.graph_index(files=target_files, output_format="json"))
+        after_status = {file: self._graph_file_status(file) for file in target_files}
+        return {
+            "scenario": "stale-graph",
+            "files": target_files,
+            "before_status": before_status,
+            "after_status": after_status,
+            "graph_index": index_result,
+        }
+
+    def _run_codex_desktop_scenario(self) -> dict[str, Any]:
+        thread_id = f"benchmark-codex-desktop-{uuid.uuid4()}"
+        start = self.observe_and_maybe_write(
+            task="benchmark Codex Desktop workflow",
+            lookup_query="benchmark Codex Desktop workflow",
+            thread_id=thread_id,
+            lifecycle_phase="task_start",
+            lookup_mode="auto",
+            response_mode="minimal",
+        )
+        wrap = self.observe_and_maybe_write(
+            thread_id=thread_id,
+            lifecycle_phase="wrap_up",
+            auto_end=True,
+            no_cache=True,
+            lookup_mode="auto",
+            response_mode="silent",
+        )
+        return {
+            "scenario": "codex-desktop",
+            "thread_id": thread_id,
+            "start_status": start.get("status"),
+            "wrap_status": wrap.get("status"),
+            "same_session": start.get("session_id") == wrap.get("session_id"),
+            "start": start,
+            "wrap": wrap,
+        }
 
     def _run_full_scenario(self) -> dict[str, Any]:
         session = self.start_session("verification full", source="verify")

@@ -18,6 +18,8 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
         return cache.status(), "text/plain; charset=utf-8", 200
     if route == "/api/report":
         return cache.report("json"), "application/json; charset=utf-8", 200
+    if route == "/api/effectiveness":
+        return _json(_report_section(cache, "effectiveness")), "application/json; charset=utf-8", 200
     if route == "/api/quality":
         return _json(_observability_payload(cache)["leaf_quality"]), "application/json; charset=utf-8", 200
     if route == "/api/graph":
@@ -114,6 +116,7 @@ def _render_home(cache: ExploreCache) -> str:
     observability = _observability_payload(cache)
     summary = observability.get("summary", {})
     cards = [
+        ("Effectiveness", f"trust={_report_section(cache, 'effectiveness').get('summary', {}).get('cache_trust', 'unknown')}"),
         ("Auto-read", f"hit_rate={summary.get('auto_read_hit_rate', 0):.3f}"),
         ("Auto-write", f"success_rate={summary.get('auto_write_success_rate', 0):.3f}"),
         ("Leaf quality", f"graph_coverage={summary.get('leaf_graph_evidence_coverage', 0):.3f}"),
@@ -173,6 +176,7 @@ def _render_home(cache: ExploreCache) -> str:
   <ul>
     <li><code>/api/status</code></li>
     <li><code>/api/report</code></li>
+    <li><code>/api/effectiveness</code></li>
     <li><code>/api/quality</code></li>
     <li><code>/api/graph</code></li>
     <li><code>/api/actions</code></li>
@@ -193,9 +197,14 @@ def _html(payload: str) -> str:
 
 
 def _observability_payload(cache: ExploreCache) -> dict[str, Any]:
-    report = json.loads(cache.report("json"))
-    observability = report.get("observability") or {}
+    observability = _report_section(cache, "observability")
     return observability if isinstance(observability, dict) else {}
+
+
+def _report_section(cache: ExploreCache, section: str) -> dict[str, Any]:
+    report = json.loads(cache.report("json"))
+    payload = report.get(section) or {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _escape(value: str) -> str:
