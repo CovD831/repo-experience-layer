@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,10 @@ class ExploreCache:
     WORKSPACE_MODES = {"default", "sensitive"}
     WORKFLOW_LOOKUP_MODES = {"always", "auto", "never"}
     WORKFLOW_RESPONSE_MODES = {"silent", "attention", "minimal", "summary", "debug"}
+    PERFORMANCE_SLOW_QUERY_MS = 500.0
+    PERFORMANCE_LARGE_CHUNK_THRESHOLD = 1000
+    PERFORMANCE_LARGE_LEAF_THRESHOLD = 10000
+    PERFORMANCE_GRAPH_FILE_THRESHOLD = 500
     SECTION_NAME_ALIASES = {
         "summary": "summary",
         "task": "task",
@@ -381,6 +386,7 @@ class ExploreCache:
             raise ValueError(f"invalid inject_policy: {inject_policy}")
         if workspace_mode not in self.WORKSPACE_MODES:
             raise ValueError(f"invalid workspace_mode: {workspace_mode}")
+        started_at = time.perf_counter()
 
         # Cache git state for this lookup round
         project_root = str(self.project_root)
@@ -437,6 +443,13 @@ class ExploreCache:
                 source_kind=source_kind,
                 source_root=source_root,
             )
+            performance = self._performance_guardrails(
+                operation="lookup",
+                started_at=started_at,
+                index=index,
+                result_count=len(selected),
+                requested_limit=max_chunks,
+            )
             if output_format == "json":
                 payload = {
                     "query": query,
@@ -486,6 +499,7 @@ class ExploreCache:
                     "leaf_hits": leaf_hits,
                     "more_candidates": extras,
                     "suppressed_results": [self._suppressed_lookup_entry(item) for item in suppressed_selected],
+                    "performance": performance,
                 }
                 output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
                 if session_id:
@@ -516,6 +530,8 @@ class ExploreCache:
                     f"- matched_chunks: {lookup_hit['matched_chunks']}",
                     f"- suggested_next_action: {suggested_next_action}",
                 ]
+                if performance["warnings"]:
+                    summary_lines.append(f"- performance_warnings: {', '.join(performance['warnings'])}")
                 if user_trace.get("reason"):
                     summary_lines.append(f"- reason: {user_trace['reason']}")
                 blocks.append("\n".join(summary_lines) + "\n")
@@ -607,6 +623,7 @@ class ExploreCache:
         source_root: str | None = None,
     ) -> str:
         """Return a compact, citation-friendly index of matching chunks."""
+        started_at = time.perf_counter()
         payload = json.loads(
             self.lookup(
                 query,
@@ -650,6 +667,13 @@ class ExploreCache:
             "suggested_next_action": payload.get("suggested_next_action"),
             "lookup_hit": payload.get("lookup_hit"),
             "source_filter": self._source_filter_payload(source_kind, source_root),
+            "performance": self._performance_guardrails(
+                operation="search",
+                started_at=started_at,
+                index=self._load_index(),
+                result_count=len(results),
+                requested_limit=max_chunks,
+            ),
         }
         if output_format == "json":
             return json.dumps(response, indent=2, ensure_ascii=False) + "\n"
@@ -783,6 +807,7 @@ class ExploreCache:
         return "\n".join(lines).rstrip() + "\n"
 
     def graph_index(self, *, files: list[str] | None = None, language: str | None = None, output_format: str = "json") -> str:
+        started_at = time.perf_counter()
         self.init()
         target_files = files or discover_graph_files(self.project_root, language=language)
         indexed = 0
@@ -816,22 +841,57 @@ class ExploreCache:
                 files_indexed=indexed,
                 metadata={"skipped": skipped, "language": language, **totals},
             )
-        payload = {"run_id": run_id, "files_indexed": indexed, "language": language, "skipped": skipped, **totals}
+        payload = {
+            "run_id": run_id,
+            "files_indexed": indexed,
+            "language": language,
+            "skipped": skipped,
+            **totals,
+            "performance": self._performance_guardrails(
+                operation="graph_index",
+                started_at=started_at,
+                result_count=indexed,
+                requested_limit=len(target_files),
+                scanned_files=len(target_files),
+            ),
+        }
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"{key}: {value}" for key, value in payload.items()) + "\n"
 
     def graph_symbols(self, query: str, *, limit: int = 20, language: str | None = None, output_format: str = "json") -> str:
+        started_at = time.perf_counter()
         rows = self.sqlite.search_symbols(query, limit=limit, language=language) if self.sqlite else []
         results = [self._graph_symbol_entry(row) for row in rows]
-        payload = {"query": query, "language": language, "results": results}
+        payload = {
+            "query": query,
+            "language": language,
+            "results": results,
+            "performance": self._performance_guardrails(
+                operation="graph_symbols",
+                started_at=started_at,
+                result_count=len(results),
+                requested_limit=limit,
+            ),
+        }
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"- {item['qualname']} {item['citation_uri']}" for item in results) + "\n"
 
     def graph_impact(self, query: str, *, limit: int = 20, language: str | None = None, output_format: str = "json") -> str:
+        started_at = time.perf_counter()
         rows = self.sqlite.impact_files(query, limit=limit, language=language) if self.sqlite else []
-        payload = {"query": query, "language": language, "impact_files": rows}
+        payload = {
+            "query": query,
+            "language": language,
+            "impact_files": rows,
+            "performance": self._performance_guardrails(
+                operation="graph_impact",
+                started_at=started_at,
+                result_count=len(rows),
+                requested_limit=limit,
+            ),
+        }
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"- {item['file']}" for item in rows) + "\n"
@@ -1087,6 +1147,45 @@ class ExploreCache:
             lines.append(f"- {entry.get('ts')} {entry.get('action')} {entry.get('status')}: {entry.get('summary')}")
         return "\n".join(lines) + "\n"
 
+    def _performance_guardrails(
+        self,
+        *,
+        operation: str,
+        started_at: float,
+        index: IndexData | None = None,
+        result_count: int | None = None,
+        requested_limit: int | None = None,
+        scanned_files: int | None = None,
+    ) -> dict[str, Any]:
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000, 3)
+        chunk_count = len(index.chunks) if index else None
+        leaf_count = sum(len(chunk.leaves) for chunk in index.chunks.values()) if index else None
+        warnings: list[str] = []
+        next_actions: list[str] = []
+        if elapsed_ms >= self.PERFORMANCE_SLOW_QUERY_MS:
+            warnings.append("slow_operation")
+            next_actions.append("narrow_query_or_source_filter")
+        if chunk_count is not None and chunk_count >= self.PERFORMANCE_LARGE_CHUNK_THRESHOLD:
+            warnings.append("large_chunk_set")
+            next_actions.append("use_source_kind_source_root_or_more_specific_query")
+        if leaf_count is not None and leaf_count >= self.PERFORMANCE_LARGE_LEAF_THRESHOLD:
+            warnings.append("large_leaf_set")
+            next_actions.append("use_search_before_detail_lookup")
+        if scanned_files is not None and scanned_files >= self.PERFORMANCE_GRAPH_FILE_THRESHOLD:
+            warnings.append("large_graph_file_set")
+            next_actions.append("index_specific_files_or_language")
+        return {
+            "operation": operation,
+            "elapsed_ms": elapsed_ms,
+            "chunk_count": chunk_count,
+            "leaf_count": leaf_count,
+            "result_count": result_count,
+            "requested_limit": requested_limit,
+            "scanned_files": scanned_files,
+            "warnings": warnings,
+            "next_actions": sorted(set(next_actions)),
+        }
+
     def stats(self, output_format: str = "text") -> str:
         index = self._load_index()
         chunks = list(index.chunks.values())
@@ -1189,6 +1288,7 @@ class ExploreCache:
         deepseek_base_url: str = "https://api.deepseek.com",
         deepseek_timeout: float = 30.0,
     ) -> str:
+        started_at = time.perf_counter()
         index = self._load_index()
         chunks = list(index.chunks.values())
         status_counts: dict[str, int] = {}
@@ -1264,6 +1364,12 @@ class ExploreCache:
         )
         payload["effectiveness"] = self._effectiveness_report(index=index, observability=payload["observability"])
         payload["ledger"] = self.ledger(limit=20, output_format="dict")
+        payload["performance_guardrails"] = self._performance_guardrails(
+            operation="report",
+            started_at=started_at,
+            index=index,
+            result_count=len(chunks),
+        )
 
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"

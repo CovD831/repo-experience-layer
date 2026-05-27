@@ -68,6 +68,8 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 维护动作会写入轻量 `ledger.jsonl`：`quality apply`、`sync import`、`maintenance` preview/apply 记录 action、status、summary 和精简 metadata。ledger 不保存 chunk 正文或 transcript，metadata 会过滤敏感路径和 token/secret/password/credential 字段。report、viewer、CLI 和 MCP 都可以查看最近 ledger entries。
 
+lookup/search/graph/report 会返回轻量 performance guardrails：elapsed_ms、chunk/leaf/file 规模、warnings 和 next_actions。它们只解释风险和建议收窄 query/source/language，不截断既有结果、不替 agent 决策。
+
 `explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability/effectiveness cards、quality actions、source roots、sync、ledger、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/effectiveness`、`/api/quality`、`/api/graph`、`/api/actions`、`/api/sync`、`/api/ledger`。Viewer 不作为默认后台服务，也不修改缓存数据。
 
 ## Codex Desktop lifecycle

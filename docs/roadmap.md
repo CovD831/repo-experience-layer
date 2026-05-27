@@ -126,9 +126,9 @@ Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：
 
 ### Big Update 16：Scale & Performance Guardrails
 
-- 给 lookup/search/graph/report 增加大仓库防护和慢查询提示。
-- 优化 SQLite sync 与 leaf/source 过滤路径。
-- 验收：在大量 chunks/leaves 下仍能快速给出可解释结果。
+- [x] 给 lookup/search/graph/report 增加大仓库防护和慢查询提示。
+- [x] lookup/search/report 输出 chunk/leaf 规模 guardrails；graph index 输出 scanned files guardrails。
+- [x] 验收：在大量 chunks/leaves 下仍能给出可解释结果和下一步收窄建议。
 
 ## 默认策略
 

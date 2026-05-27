@@ -71,4 +71,7 @@
   - [x] quality apply、sync import、maintenance preview/apply 写入轻量 `ledger.jsonl`
   - [x] report、viewer、CLI、MCP 可查看最近 ledger entries
   - [x] ledger metadata 过滤敏感路径和 token/secret/password/credential 字段
-- [ ] Big Update 16: Scale & Performance Guardrails
+- [x] Big Update 16: Scale & Performance Guardrails
+  - [x] lookup/search JSON 输出 `performance`，包含 elapsed、chunk/leaf counts、warnings 和 next_actions
+  - [x] graph index/symbols/impact 输出 performance，graph index 对大文件集合给出提示
+  - [x] report 输出 `performance_guardrails`，大 cache 可见慢查询/规模风险边界

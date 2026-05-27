@@ -586,6 +586,38 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(summary["recent_lookup"]["query"], "auth")
             self.assertEqual(summary["recent_lookup"]["estimated_saved_tokens"], 12)
 
+    def test_lookup_search_graph_and_report_include_performance_guardrails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "guard.py").write_text("def guard():\n    return True\n", encoding="utf-8")
+            cache = ExploreCache(str(root))
+            cache.init()
+            cache.PERFORMANCE_LARGE_CHUNK_THRESHOLD = 1
+            cache.PERFORMANCE_LARGE_LEAF_THRESHOLD = 1
+            cache.PERFORMANCE_GRAPH_FILE_THRESHOLD = 1
+            cache.write("guard performance", ["src/guard.py"], tags=["guard"], summary="Guard performance test chunk.")
+
+            lookup = json.loads(cache.lookup("guard", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(lookup["performance"]["operation"], "lookup")
+            self.assertIn("large_chunk_set", lookup["performance"]["warnings"])
+            self.assertIn("large_leaf_set", lookup["performance"]["warnings"])
+
+            search = json.loads(cache.search("guard", output_format="json", inject_policy="include_stale"))
+            self.assertEqual(search["performance"]["operation"], "search")
+            self.assertIn("large_chunk_set", search["performance"]["warnings"])
+
+            graph_index = json.loads(cache.graph_index(files=["src/guard.py"], output_format="json"))
+            self.assertEqual(graph_index["performance"]["operation"], "graph_index")
+            self.assertIn("large_graph_file_set", graph_index["performance"]["warnings"])
+
+            graph_symbols = json.loads(cache.graph_symbols("guard", output_format="json"))
+            self.assertEqual(graph_symbols["performance"]["operation"], "graph_symbols")
+
+            report = json.loads(cache.report("json"))
+            self.assertEqual(report["performance_guardrails"]["operation"], "report")
+            self.assertIn("large_chunk_set", report["performance_guardrails"]["warnings"])
+
     def test_workspace_sensitive_mode_suppresses_warm_or_cross_branch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

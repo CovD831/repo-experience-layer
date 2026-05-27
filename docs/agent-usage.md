@@ -51,6 +51,8 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 
 本地调试可手动运行 `explore-cache viewer --project . --host 127.0.0.1 --port 37777`。Viewer 只读，不会自动启动，也不替 agent 做决策。需要诊断缓存质量时，优先读取 `explore-cache report --project . --format json` 或 MCP `report`，看 `observability` 中的 auto-read、auto-write、leaf quality、graph health、relations 和 session health，并看 `effectiveness` 判断 cache trust、read_plan 推荐质量、重复读减少和 saved token 估算质量。需要维护建议时先运行 `quality plan`；relation 建议会带 `suggested_relation` 和 evidence，先作为人工裁决线索。只有确认要执行低风险动作时才运行 `quality apply`，它只会刷新 graph、创建 pending relation 或生成 session cleanup preview，不会删除/合并 leaf、删除 chunk、真实清理 session 或裁决 relation。
 
+lookup/search/graph/report 的 JSON 输出会带 performance guardrails。看到 `slow_operation`、`large_chunk_set`、`large_leaf_set` 或 `large_graph_file_set` 时，优先收窄 query、加 `source_kind/source_root`、降低 detail level，或只 index 指定 language/files。
+
 需要做可重复效果 smoke 时，可运行 `explore-cache verify --project . --scenario warm-cache --format json`。可选场景包括 `cold-start`、`warm-cache`、`stale-graph` 和 `codex-desktop`。
 
 跨 repo 参考上下文走 sync import，不直接混入当前 repo 代码事实：`explore-cache sync import --project . --source-dir /path/to/reference/sync --source-kind reference --source-root reference_repos/name`。之后 lookup 的 leaf hit / result 会显示 `source_kind=reference` 和对应 `source_root`；如果导入路径与本地 chunk 内容冲突，import 只报告 conflict，不覆盖本地缓存。
