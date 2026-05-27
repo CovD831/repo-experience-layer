@@ -95,6 +95,41 @@ Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到
 - [x] 支持 reference repo 作为参考上下文，但不混同当前 repo 代码事实。
 - 验收：跨 repo 查询能清楚显示来源、freshness、适用边界，不误注入当前项目。
 
+## Phase 3：Operational Context Productization
+
+Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：多来源上下文可控、Desktop 自动化更少摩擦、维护动作可审计、团队/多 repo 使用更清晰。
+
+### Big Update 12：Source-Aware Retrieval Controls
+
+- [x] lookup/search/CLI/MCP 增加 `source_kind` / `source_root` 过滤。
+- [x] lookup JSON 暴露 source filter，reference context 可显式筛选。
+- [x] reference import 后可只查 reference 或只查 workspace，避免把参考 repo 误当当前项目事实。
+- 验收：reference sync smoke 中，`source_kind=reference` 返回参考上下文，`source_kind=workspace` 不返回参考 chunk。
+
+### Big Update 13：Desktop Workflow Reliability
+
+- 强化 Codex Desktop thread/session 绑定诊断，减少 stale active session 和 wrap-up 漏收。
+- 增加 Desktop workflow smoke report，覆盖 task_start、read adoption、wrap_up、auto_end。
+- 验收：doctor/report 能说明 Desktop 生命周期是否真正无感闭环。
+
+### Big Update 14：Reference Context UX
+
+- 增强 sync status/report/viewer 的 reference source 展示。
+- 增加 source root summary、冲突列表和可复制 import 命令。
+- 验收：维护者能一眼判断当前项目引用了哪些 repo、是否过期、是否有冲突。
+
+### Big Update 15：Auditability & Change Ledger
+
+- 为 quality apply、sync import、maintenance preview 记录轻量操作 ledger。
+- report/viewer 展示最近维护动作和风险边界。
+- 验收：所有自动低风险动作都有可追踪记录，仍不替 agent 做裁决。
+
+### Big Update 16：Scale & Performance Guardrails
+
+- 给 lookup/search/graph/report 增加大仓库防护和慢查询提示。
+- 优化 SQLite sync 与 leaf/source 过滤路径。
+- 验收：在大量 chunks/leaves 下仍能快速给出可解释结果。
+
 ## 默认策略
 
 - JS/TS 第一阶段不引入 Tree-sitter、Node 或 TypeScript compiler；解析失败降级为空 graph facts。

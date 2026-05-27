@@ -373,6 +373,8 @@ class ExploreCache:
         inject_policy: str = "fresh_warm_only",
         workspace_mode: str = "default",
         track_access: bool = True,
+        source_kind: str | None = None,
+        source_root: str | None = None,
     ) -> str:
         if inject_policy not in self.INJECT_POLICIES:
             raise ValueError(f"invalid inject_policy: {inject_policy}")
@@ -393,6 +395,7 @@ class ExploreCache:
                 candidates = self._rank_chunks_fts(index, query, max_chunks)
             else:
                 candidates = self._rank_chunks(index, query)
+            candidates = self._filter_ranked_chunks_by_source(candidates, source_kind=source_kind, source_root=source_root)
             injectables, suppressed_prefilter = self._apply_injection_policy(
                 candidates,
                 query=query,
@@ -430,12 +433,15 @@ class ExploreCache:
                 query,
                 chunk_ids=[chunk.id for _, chunk, _ in selected],
                 limit=max_chunks * 5,
+                source_kind=source_kind,
+                source_root=source_root,
             )
             if output_format == "json":
                 payload = {
                     "query": query,
                     "inject_policy": inject_policy,
                     "workspace_mode": workspace_mode,
+                    "source_filter": self._source_filter_payload(source_kind, source_root),
                     "trace": debug_trace,
                     "user_trace": user_trace,
                     "debug_trace": debug_trace,
@@ -495,6 +501,8 @@ class ExploreCache:
                             suppressed_selected=suppressed_selected,
                             inject_policy=inject_policy,
                             workspace_mode=workspace_mode,
+                            source_kind=source_kind,
+                            source_root=source_root,
                             output_format=output_format,
                             output_chars=len(output_text),
                         ),
@@ -572,6 +580,8 @@ class ExploreCache:
                         suppressed_selected=suppressed_selected,
                         inject_policy=inject_policy,
                         workspace_mode=workspace_mode,
+                        source_kind=source_kind,
+                        source_root=source_root,
                         output_format=output_format,
                         output_chars=len(output_text),
                     ),
@@ -592,6 +602,8 @@ class ExploreCache:
         inject_policy: str = "fresh_warm_only",
         workspace_mode: str = "default",
         output_format: str = "json",
+        source_kind: str | None = None,
+        source_root: str | None = None,
     ) -> str:
         """Return a compact, citation-friendly index of matching chunks."""
         payload = json.loads(
@@ -603,6 +615,8 @@ class ExploreCache:
                 feedback_level="quiet",
                 inject_policy=inject_policy,
                 workspace_mode=workspace_mode,
+                source_kind=source_kind,
+                source_root=source_root,
             )
         )
         results = [
@@ -629,9 +643,12 @@ class ExploreCache:
                 query,
                 chunk_ids=[item["id"] for item in results],
                 limit=max_chunks * 5,
+                source_kind=source_kind,
+                source_root=source_root,
             ),
             "suggested_next_action": payload.get("suggested_next_action"),
             "lookup_hit": payload.get("lookup_hit"),
+            "source_filter": self._source_filter_payload(source_kind, source_root),
         }
         if output_format == "json":
             return json.dumps(response, indent=2, ensure_ascii=False) + "\n"
@@ -4323,6 +4340,8 @@ class ExploreCache:
         suppressed_selected: list[dict[str, Any]],
         inject_policy: str,
         workspace_mode: str,
+        source_kind: str | None,
+        source_root: str | None,
         output_format: str,
         output_chars: int,
     ) -> dict[str, Any]:
@@ -4340,6 +4359,8 @@ class ExploreCache:
             "suppressed_results": len(suppressed_selected),
             "inject_policy": inject_policy,
             "workspace_mode": workspace_mode,
+            "source_kind": source_kind,
+            "source_root": source_root,
             "output_format": output_format,
             "source_chars": source_chars,
             "lookup_chars": output_chars,
@@ -4806,6 +4827,45 @@ class ExploreCache:
             payload["score"] = score
         return payload
 
+    def _source_filter_payload(self, source_kind: str | None, source_root: str | None) -> dict[str, str]:
+        payload: dict[str, str] = {}
+        if source_kind:
+            payload["source_kind"] = source_kind
+        if source_root:
+            payload["source_root"] = source_root
+        return payload
+
+    def _filter_ranked_chunks_by_source(
+        self,
+        candidates: list[tuple[Any, ...]],
+        *,
+        source_kind: str | None = None,
+        source_root: str | None = None,
+    ) -> list[tuple[Any, ...]]:
+        if not source_kind and not source_root:
+            return candidates
+        return [
+            item
+            for item in candidates
+            for chunk in [item[1]]
+            if self._chunk_matches_source_filter(chunk, source_kind=source_kind, source_root=source_root)
+        ]
+
+    def _chunk_matches_source_filter(
+        self,
+        chunk: ChunkRecord,
+        *,
+        source_kind: str | None = None,
+        source_root: str | None = None,
+    ) -> bool:
+        for scope in self._chunk_source_scopes(chunk):
+            if source_kind and scope["source_kind"] != source_kind:
+                continue
+            if source_root and scope["source_root"] != source_root:
+                continue
+            return True
+        return False
+
     def _chunk_source_scopes(self, chunk: ChunkRecord) -> list[dict[str, str]]:
         scopes: set[tuple[str, str]] = set()
         for leaf in chunk.leaves:
@@ -4821,6 +4881,8 @@ class ExploreCache:
         *,
         chunk_ids: list[str] | None = None,
         limit: int = 10,
+        source_kind: str | None = None,
+        source_root: str | None = None,
     ) -> list[dict[str, Any]]:
         if not query.strip():
             return []
@@ -4828,7 +4890,12 @@ class ExploreCache:
         hits: list[dict[str, Any]] = []
         if self.sqlite:
             try:
-                for hit in self.sqlite.search_leaves(query, limit=max(limit * 2, 10)):
+                for hit in self.sqlite.search_leaves(
+                    query,
+                    limit=max(limit * 2, 10),
+                    source_kind=source_kind,
+                    source_root=source_root,
+                ):
                     if selected_ids and hit.chunk_id not in selected_ids:
                         continue
                     hits.append(
@@ -4861,6 +4928,10 @@ class ExploreCache:
             if selected_ids and chunk.id not in selected_ids:
                 continue
             for leaf in chunk.leaves:
+                if source_kind and leaf.source_kind != source_kind:
+                    continue
+                if source_root and leaf.source_root != source_root:
+                    continue
                 haystack = " ".join(
                     [
                         leaf.title,

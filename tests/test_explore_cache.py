@@ -1456,6 +1456,12 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("report", tool_names)
             self.assertIn("quality-plan", tool_names)
             self.assertIn("quality-apply", tool_names)
+            lookup_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "lookup")
+            search_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "search")
+            self.assertIn("source_kind", lookup_schema["inputSchema"]["properties"])
+            self.assertIn("source_root", lookup_schema["inputSchema"]["properties"])
+            self.assertIn("source_kind", search_schema["inputSchema"]["properties"])
+            self.assertIn("source_root", search_schema["inputSchema"]["properties"])
             workflow_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore-workflow")
             alias_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore_workflow")
             props = workflow_schema["inputSchema"]["properties"]

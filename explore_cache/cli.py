@@ -40,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--feedback-level", choices=["quiet", "verbose", "off"], default="quiet")
     p.add_argument("--inject-policy", choices=["fresh_only", "fresh_warm_only", "include_stale"], default="fresh_warm_only")
     p.add_argument("--workspace-mode", choices=["default", "sensitive"], default="default")
+    p.add_argument("--source-kind", choices=["workspace", "reference", "vendor"])
+    p.add_argument("--source-root")
 
     p = sub.add_parser("search")
     p.add_argument("--project", default=".")
@@ -48,6 +50,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["markdown", "json"], default="json")
     p.add_argument("--inject-policy", choices=["fresh_only", "fresh_warm_only", "include_stale"], default="fresh_warm_only")
     p.add_argument("--workspace-mode", choices=["default", "sensitive"], default="default")
+    p.add_argument("--source-kind", choices=["workspace", "reference", "vendor"])
+    p.add_argument("--source-root")
 
     p = sub.add_parser("timeline")
     p.add_argument("--project", default=".")
@@ -350,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
             session_id=args.session_id,
             inject_policy=args.inject_policy,
             workspace_mode=args.workspace_mode,
+            source_kind=args.source_kind,
+            source_root=args.source_root,
         )
         sys.stdout.write(output)
         if args.session_id and args.feedback_level != "off":
@@ -364,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
                     "feedback_level": args.feedback_level,
                     "inject_policy": args.inject_policy,
                     "workspace_mode": args.workspace_mode,
+                    "source_kind": args.source_kind,
+                    "source_root": args.source_root,
                     "expand_chunks": args.expand_chunks or [],
                     "output_chars": len(output),
                 },
@@ -376,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
                 output_format=args.format,
                 inject_policy=args.inject_policy,
                 workspace_mode=args.workspace_mode,
+                source_kind=args.source_kind,
+                source_root=args.source_root,
             )
         )
     elif args.command == "timeline":
@@ -555,8 +565,8 @@ def tools_manifest() -> dict:
     }
     return {
         "tools": [
-            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive"}},
-            {"name": "search", "input": {"query": "string", "max_chunks": "integer", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive", "format": "markdown|json"}},
+            {"name": "lookup", "input": {"query": "string", "max_chunks": "integer", "detail_level": "integer", "expand_chunk_ids": "string[]", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive", "source_kind": "workspace|reference|vendor", "source_root": "string"}},
+            {"name": "search", "input": {"query": "string", "max_chunks": "integer", "inject_policy": "fresh_only|fresh_warm_only|include_stale", "workspace_mode": "default|sensitive", "source_kind": "workspace|reference|vendor", "source_root": "string", "format": "markdown|json"}},
             {"name": "timeline", "input": {"chunk": "string", "query": "string", "limit": "integer", "format": "markdown|json"}},
             {"name": "get-chunks", "input": {"ids": "string[]", "format": "markdown|json"}},
             {"name": "graph-index", "input": {"files": "string[]", "format": "json|text"}},

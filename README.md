@@ -91,6 +91,7 @@ explore-cache docs check --project . --format text
 
 # 高级检索和只读调试
 explore-cache search --project . --query "登录重定向"
+explore-cache search --project . --query "登录重定向" --source-kind reference --source-root reference_repos/example
 explore-cache timeline --project . --query "登录重定向"
 explore-cache get-chunks --project . --ids chunk-id
 explore-cache graph index --project . --files explore_cache/core.py

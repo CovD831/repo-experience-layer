@@ -55,3 +55,11 @@
   - [x] sync manifest/status 记录来源摘要，reference import 会写入 index/SQLite 并保留 `source_kind/source_root`
   - [x] lookup JSON chunk result 增加 `source_scopes`，leaf hits 继续暴露来源边界
   - [x] sync import 遇到目标 chunk 内容冲突只报告 conflict，不覆盖本地缓存
+- [x] Big Update 12: Source-Aware Retrieval Controls
+  - [x] lookup/search/CLI/MCP 增加 `source_kind` / `source_root` 过滤
+  - [x] lookup/search JSON 暴露 `source_filter`
+  - [x] reference sync 后可显式只查 reference 或只查 workspace
+- [ ] Big Update 13: Desktop Workflow Reliability
+- [ ] Big Update 14: Reference Context UX
+- [ ] Big Update 15: Auditability & Change Ledger
+- [ ] Big Update 16: Scale & Performance Guardrails

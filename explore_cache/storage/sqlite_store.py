@@ -336,6 +336,7 @@ class SqliteStore:
         query: str,
         limit: int = 10,
         source_kind: str | None = None,
+        source_root: str | None = None,
         bm25_floor: float = FTS_BM25_FLOOR,
     ) -> list[LeafSearchResult]:
         """FTS5 search over fine-grained chunk leaves."""
@@ -353,6 +354,9 @@ class SqliteStore:
         if source_kind:
             sql += " AND l.source_kind = ?"
             params.append(source_kind)
+        if source_root:
+            sql += " AND l.source_root = ?"
+            params.append(source_root)
         sql += " ORDER BY fts.rank LIMIT ?"
         params.append(limit)
         rows = self.conn.execute(sql, params).fetchall()

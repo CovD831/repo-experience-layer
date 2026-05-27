@@ -55,6 +55,8 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 
 跨 repo 参考上下文走 sync import，不直接混入当前 repo 代码事实：`explore-cache sync import --project . --source-dir /path/to/reference/sync --source-kind reference --source-root reference_repos/name`。之后 lookup 的 leaf hit / result 会显示 `source_kind=reference` 和对应 `source_root`；如果导入路径与本地 chunk 内容冲突，import 只报告 conflict，不覆盖本地缓存。
 
+需要限定来源时，lookup/search 可传 `source_kind` / `source_root`：例如只查参考上下文用 `--source-kind reference --source-root reference_repos/name`，只查当前项目用 `--source-kind workspace`。不传时保持跨来源默认检索。
+
 ## Claude Code
 
 Claude Code 是最自动的路径。SessionStart、Stop、SessionEnd hooks 可以从 transcript 中提取读过的文件，并在探索足够有价值时自动写入缓存。

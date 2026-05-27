@@ -162,6 +162,42 @@ class TestImport:
             status = cache_b.sync_status()
             assert status["source_counts"]["reference:reference_repos/auth-lib"] >= 1
 
+            reference_lookup = json.loads(
+                cache_b.lookup(
+                    "JWT validation",
+                    output_format="json",
+                    inject_policy="include_stale",
+                    source_kind="reference",
+                )
+            )
+            assert reference_lookup["results"]
+            assert reference_lookup["source_filter"] == {"source_kind": "reference"}
+            workspace_lookup = json.loads(
+                cache_b.lookup(
+                    "JWT validation",
+                    output_format="json",
+                    inject_policy="include_stale",
+                    source_kind="workspace",
+                )
+            )
+            assert workspace_lookup["results"] == []
+            assert workspace_lookup["leaf_hits"] == []
+
+            scoped_search = json.loads(
+                cache_b.search(
+                    "JWT validation",
+                    output_format="json",
+                    inject_policy="include_stale",
+                    source_kind="reference",
+                    source_root="reference_repos/auth-lib",
+                )
+            )
+            assert scoped_search["source_filter"] == {
+                "source_kind": "reference",
+                "source_root": "reference_repos/auth-lib",
+            }
+            assert scoped_search["results"]
+
     def test_import_reports_conflict_without_overwriting_chunk(self, cache):
         cache.write("auth module", ["src/auth/login.py"], tags=["auth"])
         cache.sync_export()

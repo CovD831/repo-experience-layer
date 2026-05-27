@@ -219,6 +219,8 @@ class ExploreCacheMCPServer:
         feedback_level = self._optional_str(arguments, "feedback_level", "quiet")
         inject_policy = self._optional_str(arguments, "inject_policy", "fresh_warm_only")
         workspace_mode = self._optional_str(arguments, "workspace_mode", "default")
+        source_kind = self._optional_str(arguments, "source_kind", None)
+        source_root = self._optional_str(arguments, "source_root", None)
         session_id = self._optional_str(arguments, "session_id", None)
         output_format = self._optional_str(arguments, "format", "markdown")
         if output_format not in {"markdown", "json"}:
@@ -233,6 +235,8 @@ class ExploreCacheMCPServer:
             session_id=session_id,
             inject_policy=inject_policy,
             workspace_mode=workspace_mode,
+            source_kind=source_kind,
+            source_root=source_root,
         )
 
     def _tool_search(self, arguments: dict[str, Any]) -> str:
@@ -240,6 +244,8 @@ class ExploreCacheMCPServer:
         max_chunks = self._optional_int(arguments, "max_chunks", 10)
         inject_policy = self._optional_str(arguments, "inject_policy", "fresh_warm_only")
         workspace_mode = self._optional_str(arguments, "workspace_mode", "default")
+        source_kind = self._optional_str(arguments, "source_kind", None)
+        source_root = self._optional_str(arguments, "source_root", None)
         output_format = self._optional_str(arguments, "format", "json")
         if output_format not in {"markdown", "json"}:
             raise JSONRPCError(JSONRPC_INVALID_PARAMS, "search.format must be 'markdown' or 'json'")
@@ -248,6 +254,8 @@ class ExploreCacheMCPServer:
             max_chunks=max_chunks,
             inject_policy=inject_policy,
             workspace_mode=workspace_mode,
+            source_kind=source_kind,
+            source_root=source_root,
             output_format=output_format,
         )
 
@@ -530,6 +538,8 @@ class ExploreCacheMCPServer:
                         "feedback_level": {"type": "string", "enum": ["quiet", "verbose", "off"]},
                         "inject_policy": {"type": "string", "enum": ["fresh_only", "fresh_warm_only", "include_stale"]},
                         "workspace_mode": {"type": "string", "enum": ["default", "sensitive"]},
+                        "source_kind": {"type": "string", "enum": ["workspace", "reference", "vendor"]},
+                        "source_root": {"type": "string"},
                         "session_id": {"type": "string"},
                         "format": {"type": "string", "enum": ["markdown", "json"]},
                     },
@@ -548,6 +558,8 @@ class ExploreCacheMCPServer:
                         "max_chunks": {"type": "integer", "minimum": 1},
                         "inject_policy": {"type": "string", "enum": ["fresh_only", "fresh_warm_only", "include_stale"]},
                         "workspace_mode": {"type": "string", "enum": ["default", "sensitive"]},
+                        "source_kind": {"type": "string", "enum": ["workspace", "reference", "vendor"]},
+                        "source_root": {"type": "string"},
                         "format": {"type": "string", "enum": ["markdown", "json"]},
                     },
                     "required": ["query"],
