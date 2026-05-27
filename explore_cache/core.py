@@ -1417,34 +1417,60 @@ class ExploreCache:
             read_files_if_needed.extend(item.get("files") or [])
             if len(read_files_if_needed) >= 8:
                 break
-        read_files_if_needed = sorted(set(filter_sensitive_paths([_normalize_relpath(f) for f in read_files_if_needed])))[:8]
+        memory_files = filter_sensitive_paths([_normalize_relpath(f) for f in read_files_if_needed])
+        lazy_notes = self._lazy_refresh_graph_for_read_plan(
+            self._ordered_limited_files(memory_files + self._query_file_candidates(query), limit=8)
+        )
 
         if recommended_leaf_hits and matched > 0 and top_status in {"fresh", "warm"}:
-            confidence = "high"
+            memory_confidence = "high"
             reason = "fresh_or_warm_leaf_hits"
         elif matched > 0:
-            confidence = "medium"
+            memory_confidence = "medium"
             reason = "chunk_hits_without_strong_leafs" if not recommended_leaf_hits else "leaf_hits_with_limited_freshness"
         elif suppressed or more:
-            confidence = "low"
+            memory_confidence = "low"
             reason = "only_suppressed_or_budgeted_candidates"
         else:
-            confidence = "none"
+            memory_confidence = "none"
             reason = "no_cache_match"
         recommended_symbols = self._graph_recommend_symbols(query)
         impact_files = self._graph_impact_recommendations(query)
         graph_confidence = "high" if recommended_symbols else ("medium" if impact_files else "none")
-        graph_files = [item.get("file") for item in recommended_symbols if item.get("file")]
-        graph_files.extend(item.get("file") for item in impact_files if item.get("file"))
-        if graph_files:
-            read_files_if_needed = sorted(set(read_files_if_needed + filter_sensitive_paths([_normalize_relpath(f) for f in graph_files])))[:8]
-        if confidence in {"none", "low"} and graph_confidence in {"high", "medium"}:
-            confidence = "medium"
+        for symbol in recommended_symbols[:3]:
+            expand_next.append(
+                {
+                    "type": "symbol",
+                    "id": symbol.get("id"),
+                    "file": symbol.get("file"),
+                    "citation_uri": symbol.get("citation_uri"),
+                }
+            )
+        symbol_files = [item.get("file") for item in recommended_symbols if item.get("file")]
+        impact_file_list = [item.get("file") for item in impact_files if item.get("file")]
+        read_files_if_needed = self._ordered_limited_files(symbol_files + memory_files + impact_file_list, limit=8)
+        expand_next = self._compact_expand_next(expand_next, limit=5)
+        confidence = self._combine_read_confidence(memory_confidence, graph_confidence)
+        if memory_confidence in {"none", "low"} and graph_confidence in {"high", "medium"}:
             reason = "graph_recommendations_available"
+        freshness_notes = self._read_plan_freshness_notes(memory_confidence, graph_confidence, suppressed=suppressed)
+        freshness_notes.extend(lazy_notes)
+        next_action = self._read_plan_next_action(
+            confidence,
+            memory_confidence=memory_confidence,
+            graph_confidence=graph_confidence,
+            recommended_leaf_hits=recommended_leaf_hits,
+            recommended_symbols=recommended_symbols,
+            read_files_if_needed=read_files_if_needed,
+            expand_next=expand_next,
+        )
         return {
             "query": query,
             "cache_confidence": confidence,
+            "memory_confidence": memory_confidence,
             "graph_confidence": graph_confidence,
+            "freshness_notes": freshness_notes,
+            "next_action": next_action,
             "recommended_leaf_hits": recommended_leaf_hits,
             "recommended_symbols": recommended_symbols,
             "impact_files": impact_files,
@@ -1452,6 +1478,115 @@ class ExploreCache:
             "read_files_if_needed": read_files_if_needed,
             "reason": reason,
         }
+
+    def _ordered_limited_files(self, files: list[str], *, limit: int) -> list[str]:
+        ordered: list[str] = []
+        for file in filter_sensitive_paths([_normalize_relpath(f) for f in files if f]):
+            if file not in ordered:
+                ordered.append(file)
+            if len(ordered) >= limit:
+                break
+        return ordered
+
+    def _compact_expand_next(self, items: list[dict[str, Any]], *, limit: int) -> list[dict[str, Any]]:
+        compact: list[dict[str, Any]] = []
+        seen: set[tuple[Any, Any]] = set()
+        for item in items:
+            key = (item.get("type"), item.get("id") or item.get("citation_uri") or item.get("file"))
+            if key in seen:
+                continue
+            seen.add(key)
+            compact.append(item)
+            if len(compact) >= limit:
+                break
+        return compact
+
+    def _query_file_candidates(self, query: str) -> list[str]:
+        candidates: list[str] = []
+        for token in re.split(r"\s+", query.strip()):
+            cleaned = token.strip("`'\" ,;:()[]{}")
+            if cleaned.endswith(".py") and (self.project_root / cleaned).exists():
+                candidates.append(_normalize_relpath(cleaned))
+        return sorted(set(filter_sensitive_paths(candidates)))
+
+    def _lazy_refresh_graph_for_read_plan(self, files: list[str], limit: int = 8) -> list[str]:
+        notes: list[str] = []
+        refresh_files: list[str] = []
+        for file in files[:limit]:
+            status = self._graph_file_status(file)
+            if status in {"missing", "stale"}:
+                refresh_files.append(file)
+                notes.append(f"graph_{status}:{file}")
+        if refresh_files:
+            self.graph_index(files=refresh_files, output_format="json")
+            notes.append(f"graph_refreshed:{len(refresh_files)}")
+        return notes[:8]
+
+    def _graph_file_status(self, file: str) -> str:
+        if not should_index_python_path(file):
+            return "skipped"
+        path = self.project_root / file
+        if not path.exists():
+            return "missing_file"
+        current_hash = self._graph_current_file_hash(file)
+        stored_hash = self.sqlite.graph_file_hash(file) if self.sqlite else None
+        if not stored_hash:
+            return "missing"
+        return "fresh" if stored_hash == current_hash else "stale"
+
+    def _graph_current_file_hash(self, file: str) -> str:
+        text = (self.project_root / file).read_text(encoding="utf-8", errors="replace")
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+    def _combine_read_confidence(self, memory_confidence: str, graph_confidence: str) -> str:
+        rank = {"none": 0, "low": 1, "medium": 2, "high": 3}
+        best = max(rank.get(memory_confidence, 0), rank.get(graph_confidence, 0))
+        if memory_confidence == "high" and graph_confidence in {"medium", "high"}:
+            best = 3
+        elif best == 3 and memory_confidence in {"none", "low"}:
+            best = 2
+        return {value: key for key, value in rank.items()}[best]
+
+    def _read_plan_next_action(
+        self,
+        confidence: str,
+        *,
+        memory_confidence: str,
+        graph_confidence: str,
+        recommended_leaf_hits: list[dict[str, Any]],
+        recommended_symbols: list[dict[str, Any]],
+        read_files_if_needed: list[str],
+        expand_next: list[dict[str, Any]],
+    ) -> str:
+        if confidence == "none":
+            return "no_match"
+        if recommended_leaf_hits and memory_confidence == "high":
+            return "use_cache"
+        if read_files_if_needed and graph_confidence in {"high", "medium"}:
+            return "read_suggested_files"
+        if recommended_symbols and not recommended_leaf_hits:
+            return "read_suggested_files"
+        if expand_next:
+            return "expand_context"
+        return "no_match"
+
+    def _read_plan_freshness_notes(
+        self,
+        memory_confidence: str,
+        graph_confidence: str,
+        *,
+        suppressed: list[dict[str, Any]],
+    ) -> list[str]:
+        notes: list[str] = []
+        if memory_confidence in {"none", "low"}:
+            notes.append("memory_weak_or_missing")
+        stale_statuses = sorted({item.get("freshness_status") or item.get("status") for item in suppressed if item.get("freshness_status") or item.get("status")})
+        for status in stale_statuses:
+            if status not in {"fresh", "warm"}:
+                notes.append(f"memory_{status}")
+        if graph_confidence == "none":
+            notes.append("graph_missing_or_unmatched")
+        return notes[:5]
 
     def _graph_recommend_symbols(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         if not query.strip() or not self.sqlite:

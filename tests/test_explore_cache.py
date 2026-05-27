@@ -1129,6 +1129,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(start["response_mode"], "minimal")
             self.assertIn("lookup_hit", start)
             self.assertEqual(start["read_plan"]["cache_confidence"], "none")
+            self.assertEqual(start["read_plan"]["memory_confidence"], "none")
+            self.assertEqual(start["read_plan"]["graph_confidence"], "none")
+            self.assertEqual(start["read_plan"]["next_action"], "no_match")
             self.assertIn("read_files_if_needed", start["read_plan"])
             self.assertNotIn("summary_payload", start)
 
@@ -1173,6 +1176,8 @@ class ExploreCacheTests(unittest.TestCase):
             )
             read_plan = start["read_plan"]
             self.assertEqual(read_plan["cache_confidence"], "high")
+            self.assertEqual(read_plan["memory_confidence"], "high")
+            self.assertEqual(read_plan["next_action"], "use_cache")
             self.assertTrue(read_plan["recommended_leaf_hits"])
             self.assertTrue(read_plan["expand_next"])
             self.assertIn("src/planner.py", read_plan["read_files_if_needed"])
@@ -1248,6 +1253,21 @@ class ExploreCacheTests(unittest.TestCase):
             filtered, skipped = cache._filter_and_dedupe_leaves([leaf, duplicate, weak])
             self.assertEqual([item.id for item in filtered], ["leaf-1"])
             self.assertEqual(skipped, 2)
+
+    def test_read_plan_helpers_preserve_order_and_limit_expand_next(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ExploreCache(tmp)
+            self.assertEqual(cache._ordered_limited_files(["src/b.py", "src/a.py", "src/b.py"], limit=2), ["src/b.py", "src/a.py"])
+            compact = cache._compact_expand_next(
+                [
+                    {"type": "leaf", "id": "one"},
+                    {"type": "leaf", "id": "one"},
+                    {"type": "symbol", "id": "two"},
+                    {"type": "chunk", "id": "three"},
+                ],
+                limit=2,
+            )
+            self.assertEqual([item["id"] for item in compact], ["one", "two"])
 
     def test_explore_workflow_silent_response_stays_tiny_without_action(self):
         with tempfile.TemporaryDirectory() as tmp:

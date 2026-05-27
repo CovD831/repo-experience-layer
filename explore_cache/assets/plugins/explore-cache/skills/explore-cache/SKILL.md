@@ -21,7 +21,7 @@ When project documentation is needed, read `llms.txt` first. Use `docs/agent-usa
    - `response_mode`: `minimal` unless you need debug details
 
    Prefer `leaf_hits` when present: they are fine-grained knowledge units inside a chunk and cite `explore-cache://chunk/<chunk-id>#leaf/<leaf-id>`.
-   If the response includes `read_plan`, follow its `recommended_leaf_hits` / `expand_next` before reading files; read `read_files_if_needed` only when confidence is low or none.
+   If the response includes `read_plan`, follow `next_action`: use cached leaves for `use_cache`, read `read_files_if_needed` for `read_suggested_files`, expand recommendations for `expand_context`, and explore normally for `no_match`.
    If `read_plan` includes `recommended_symbols` or `impact_files`, use them as code-navigation hints before broad file search.
 
 2. **During work**, keep a concise list of meaningful files read or changed. Do not record secrets, `.env`, credentials, private keys, or large generated/vendor files.

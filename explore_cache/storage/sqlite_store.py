@@ -588,8 +588,18 @@ class SqliteStore:
                WHERE reference_name LIKE ? OR symbol_name LIKE ?""",
             [like, like],
         ).fetchall():
-            files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
+                files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
         return list(files.values())[:limit]
+
+    def graph_file_hash(self, file: str) -> str | None:
+        for table in ("code_symbols", "code_imports", "code_references"):
+            row = self.conn.execute(
+                f"SELECT file_hash FROM {table} WHERE file = ? LIMIT 1",
+                [file],
+            ).fetchone()
+            if row and row["file_hash"]:
+                return str(row["file_hash"])
+        return None
 
     def _check_deduplicate(
         self, content_hash: str, topic_key: str | None

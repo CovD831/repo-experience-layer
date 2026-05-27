@@ -75,9 +75,60 @@ def test_read_plan_uses_graph_when_leaf_cache_is_weak(tmp_path: Path):
     )
     read_plan = result["read_plan"]
     assert read_plan["graph_confidence"] == "high"
+    assert read_plan["memory_confidence"] == "none"
     assert read_plan["cache_confidence"] == "medium"
+    assert read_plan["next_action"] == "read_suggested_files"
     assert read_plan["recommended_symbols"][0]["qualname"] == "plan_context"
     assert "src/planner.py" in read_plan["read_files_if_needed"]
+
+
+def test_read_plan_lazy_refreshes_only_stale_candidate_files(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "planner.py"
+    target.write_text("def old_name():\n    return True\n", encoding="utf-8")
+    cache = ExploreCache(str(tmp_path))
+    cache.graph_index(files=["src/planner.py"])
+    before_runs = cache.sqlite.conn.execute("SELECT COUNT(*) FROM code_graph_runs").fetchone()[0]
+
+    fresh = cache.observe_and_maybe_write(
+        task="inspect src/planner.py",
+        lookup_query="src/planner.py old_name",
+        lifecycle_phase="task_start",
+        lookup_mode="auto",
+        response_mode="minimal",
+    )
+    after_fresh_runs = cache.sqlite.conn.execute("SELECT COUNT(*) FROM code_graph_runs").fetchone()[0]
+    assert after_fresh_runs == before_runs
+    assert not any(note.startswith("graph_refreshed") for note in fresh["read_plan"]["freshness_notes"])
+
+    target.write_text("def new_name():\n    return True\n", encoding="utf-8")
+    stale = cache.observe_and_maybe_write(
+        task="inspect src/planner.py",
+        lookup_query="src/planner.py new_name",
+        lifecycle_phase="task_start",
+        lookup_mode="auto",
+        response_mode="minimal",
+    )
+    after_stale_runs = cache.sqlite.conn.execute("SELECT COUNT(*) FROM code_graph_runs").fetchone()[0]
+    assert after_stale_runs == before_runs + 1
+    assert "graph_stale:src/planner.py" in stale["read_plan"]["freshness_notes"]
+    assert cache.graph_symbols("new_name")
+
+
+def test_read_plan_does_not_full_scan_when_no_candidate_file(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "planner.py").write_text("def hidden():\n    return True\n", encoding="utf-8")
+    cache = ExploreCache(str(tmp_path))
+    result = cache.observe_and_maybe_write(
+        task="unknown symbol",
+        lookup_query="hidden",
+        lifecycle_phase="task_start",
+        lookup_mode="auto",
+        response_mode="minimal",
+    )
+    runs = cache.sqlite.conn.execute("SELECT COUNT(*) FROM code_graph_runs").fetchone()[0]
+    assert runs == 0
+    assert result["read_plan"]["next_action"] == "no_match"
 
 
 def test_mcp_graph_tools_are_listed_and_callable(tmp_path: Path):

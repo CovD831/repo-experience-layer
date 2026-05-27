@@ -30,7 +30,9 @@ chunk 与数据库是双层对应关系：
 
 `lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。
 
-高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python code graph 的结构查询。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：缓存可信度、graph_confidence、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
+高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python code graph 的结构查询。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：memory_confidence、graph_confidence、freshness_notes、next_action、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
+
+Auto-read v2 不在 task_start 全量扫描 graph。它只对 read_plan 能推断出的候选 Python 文件做懒刷新：graph 缺失或 file_hash 过期时重建这些文件的 symbols/imports/references；无法推断候选文件时返回 no_match，不主动全仓索引。
 
 ## 自动捕获
 

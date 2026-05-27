@@ -16,7 +16,7 @@ Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但
 }
 ```
 
-当响应包含 `read_plan` 时，优先使用其中的 `recommended_leaf_hits` 和 `expand_next`；只有 `cache_confidence` 为 `low` / `none` 或 `read_files_if_needed` 指向关键文件时，再真实读取文件。
+当响应包含 `read_plan` 时，先看 `next_action`：`use_cache` 时优先使用 `recommended_leaf_hits` / `expand_next`；`read_suggested_files` 时读取 `read_files_if_needed`；`expand_context` 时展开推荐 chunk/leaf；`no_match` 时按常规方式探索。
 
 如果 `read_plan` 包含 `recommended_symbols`、`impact_files` 或 `graph_confidence`，先把这些当作结构化导航线索：优先读取相关 symbol 所在文件，再根据 leaf 记忆补足背景。
 

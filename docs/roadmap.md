@@ -20,7 +20,9 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code 
 
 ### Big Update 2：Auto-read v2
 
-- `read_plan` 融合 leaf hits、symbols、impact files 和 graph freshness。
+- [x] `read_plan` 融合 leaf hits、symbols、impact files 和 graph freshness。
+- [x] task_start 懒刷新相关 Python 文件的 graph，不全量扫描。
+- [x] 输出 memory_confidence、graph_confidence、freshness_notes 和 next_action。
 - 验收：缓存命中弱但图谱命中强时，agent 仍能获得明确读取建议。
 
 ### Big Update 3：Auto-write v2
