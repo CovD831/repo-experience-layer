@@ -34,7 +34,7 @@ Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但
 }
 ```
 
-auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision leaves。对已读 Python 文件，它会懒索引 code graph，并把 symbols/imports/references 作为 file/module leaf 的 metadata evidence；解析失败时自动降级，不影响普通写入。`write_result` 会返回 `leaves_written`、`leaves_skipped`、`leaf_kinds`，以及 `graph_files_indexed` / `graph_symbols_attached` / `graph_imports_attached` / `graph_references_attached`。低质量或重复 leaf 会被跳过。
+auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision leaves。对已读且可索引的 Python / JS / TS 文件，它会懒索引 code graph，并把 symbols/imports/references 作为 file/module leaf 的 metadata evidence；解析失败时自动降级，不影响普通写入。`write_result` 会返回 `leaves_written`、`leaves_skipped`、`leaf_kinds`，以及 `graph_files_indexed` / `graph_symbols_attached` / `graph_imports_attached` / `graph_references_attached`。低质量或重复 leaf 会被跳过。
 
 `explore_workflow` 是 `explore-workflow` 的兼容别名。只有在客户端更适合下划线工具名时才优先使用别名。
 
@@ -47,7 +47,7 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 - `search`：返回紧凑索引、`leaf_hits` 和 `explore-cache://chunk/<id>#leaf/<leaf-id>` 引用。
 - `timeline`：查看某个 chunk 或 query 附近的 session/chunk 时间线。
 - `get-chunks`：只对选中的 ID 批量读取完整详情，包括 chunk 内 knowledge leaves。
-- `graph symbols` / `graph impact`：查看 Python code graph 的 symbol 和影响文件。
+- `graph symbols` / `graph impact`：查看 Python / JS / TS code graph 的 symbol 和影响文件，可按 `language` 过滤。
 
 本地调试可手动运行 `explore-cache viewer --project . --host 127.0.0.1 --port 37777`。Viewer 只读，不会自动启动，也不替 agent 做决策。需要诊断缓存质量时，优先读取 `explore-cache report --project . --format json` 或 MCP `report`，看 `observability` 中的 auto-read、auto-write、leaf quality、graph health、relations 和 session health。需要维护建议时先运行 `quality plan`；只有确认要执行低风险动作时才运行 `quality apply`，它不会删除/合并 leaf、删除 chunk、清理 session 或裁决 relation。
 

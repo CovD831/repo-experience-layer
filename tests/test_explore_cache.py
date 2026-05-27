@@ -1587,6 +1587,46 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertNotIn("graph_symbols", broken_leaf.metadata)
             self.assertIn("src/broken.py was part of exploration", broken_leaf.summary)
 
+    def test_auto_write_attaches_js_ts_graph_evidence_to_file_leaves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "Component.tsx").write_text(
+                "import React from 'react';\n\n"
+                "export class Component {\n"
+                "  render() {\n"
+                "    return helper();\n"
+                "  }\n"
+                "}\n\n"
+                "export const helper = () => React.createElement('div');\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("js ts graph aware auto write")
+            result = cache.end_session(
+                session.session_id,
+                files=["src/Component.tsx"],
+                summary="Decision: graph aware auto-write records TypeScript component symbols and calls.",
+            )
+
+            self.assertIn(result["decision"], {"written", "updated"})
+            self.assertEqual(result["graph_files_indexed"], 1)
+            self.assertGreaterEqual(result["graph_symbols_attached"], 2)
+            self.assertGreaterEqual(result["graph_imports_attached"], 1)
+            self.assertGreaterEqual(result["graph_references_attached"], 1)
+
+            index = cache._load_index()
+            leaves = index.chunks[result["id"]].leaves
+            component_leaf = next(leaf for leaf in leaves if leaf.kind == "file" and leaf.files == ["src/Component.tsx"])
+            self.assertTrue(any(symbol["qualname"] == "Component.render" for symbol in component_leaf.metadata["graph_symbols"]))
+            self.assertTrue(any(symbol.get("language") == "typescript" for symbol in component_leaf.metadata["graph_symbols"]))
+
     def test_auto_write_same_file_set_updates_graph_aware_chunk(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

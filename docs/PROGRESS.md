@@ -28,3 +28,8 @@
 - [x] Step 4.3: `<private>...</private>` 隐私块过滤
 - [x] Step 4.4: 标准库只读 viewer
 - [x] Step 4.5: README、agent usage、architecture、llms 文档同步
+
+## Big Update 6: JS/TS Multi-language Graph
+- [x] 在 Python AST graph 外新增 JavaScript / TypeScript / JSX / TSX 轻量启发式索引
+- [x] SQLite graph facts 增加 language 维度，CLI/MCP graph 查询支持可选 language 过滤
+- [x] read_plan lazy refresh、auto-write graph evidence 和 quality graph refresh 支持可索引 JS/TS 文件

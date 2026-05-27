@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .code_graph import discover_python_files, index_python_file, should_index_python_path
+from .code_graph import discover_graph_files, graph_language_for_path, index_graph_file, should_index_graph_path
 from .deepseek import DeepSeekClient
 from .git_utils import any_path_matches, file_exact_match, git_context, is_ancestor, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
 from .relations import RelationStore
@@ -80,6 +80,10 @@ AUTO_TAG_STOP_WORDS = {
 }
 
 GRAPH_LEAF_EVIDENCE_LIMIT = 20
+GRAPH_QUERY_TOKEN_STOP_WORDS = {
+    "src", "lib", "apps", "packages", "package", "test", "tests",
+    "spec", "specs", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+}
 
 
 class ExploreCache:
@@ -757,24 +761,25 @@ class ExploreCache:
             lines.append("Missing: " + ", ".join(missing))
         return "\n".join(lines).rstrip() + "\n"
 
-    def graph_index(self, *, files: list[str] | None = None, output_format: str = "json") -> str:
+    def graph_index(self, *, files: list[str] | None = None, language: str | None = None, output_format: str = "json") -> str:
         self.init()
-        target_files = files or discover_python_files(self.project_root)
+        target_files = files or discover_graph_files(self.project_root, language=language)
         indexed = 0
         totals = {"symbols": 0, "imports": 0, "references": 0}
         skipped: list[str] = []
-        for file in sorted(set(_normalize_relpath(f) for f in target_files)):
-            if not should_index_python_path(file):
+        for file in sorted(set(self._normalize_project_relpath(f) for f in target_files)):
+            if not should_index_graph_path(file, language=language):
                 skipped.append(file)
                 continue
             path = self.project_root / file
             if not path.exists():
                 skipped.append(file)
                 continue
-            facts = index_python_file(self.project_root, file)
+            facts = index_graph_file(self.project_root, file)
             result = self.sqlite.replace_graph_file(
                 facts.file,
                 file_hash=facts.file_hash,
+                language=facts.language,
                 symbols=facts.symbols,
                 imports=facts.imports,
                 references=facts.references,
@@ -788,24 +793,24 @@ class ExploreCache:
                 run_id,
                 project_root=str(self.project_root),
                 files_indexed=indexed,
-                metadata={"skipped": skipped, **totals},
+                metadata={"skipped": skipped, "language": language, **totals},
             )
-        payload = {"run_id": run_id, "files_indexed": indexed, "skipped": skipped, **totals}
+        payload = {"run_id": run_id, "files_indexed": indexed, "language": language, "skipped": skipped, **totals}
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"{key}: {value}" for key, value in payload.items()) + "\n"
 
-    def graph_symbols(self, query: str, *, limit: int = 20, output_format: str = "json") -> str:
-        rows = self.sqlite.search_symbols(query, limit=limit) if self.sqlite else []
+    def graph_symbols(self, query: str, *, limit: int = 20, language: str | None = None, output_format: str = "json") -> str:
+        rows = self.sqlite.search_symbols(query, limit=limit, language=language) if self.sqlite else []
         results = [self._graph_symbol_entry(row) for row in rows]
-        payload = {"query": query, "results": results}
+        payload = {"query": query, "language": language, "results": results}
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"- {item['qualname']} {item['citation_uri']}" for item in results) + "\n"
 
-    def graph_impact(self, query: str, *, limit: int = 20, output_format: str = "json") -> str:
-        rows = self.sqlite.impact_files(query, limit=limit) if self.sqlite else []
-        payload = {"query": query, "impact_files": rows}
+    def graph_impact(self, query: str, *, limit: int = 20, language: str | None = None, output_format: str = "json") -> str:
+        rows = self.sqlite.impact_files(query, limit=limit, language=language) if self.sqlite else []
+        payload = {"query": query, "language": language, "impact_files": rows}
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"- {item['file']}" for item in rows) + "\n"
@@ -827,18 +832,19 @@ class ExploreCache:
         if not self.sqlite:
             return evidence
         target_files: list[str] = []
-        for file in sorted(set(_normalize_relpath(f) for f in files)):
-            if not should_index_python_path(file):
+        for file in sorted(set(self._normalize_project_relpath(f) for f in files)):
+            if not should_index_graph_path(file):
                 continue
             path = self.project_root / file
             if not path.is_file():
                 continue
             target_files.append(file)
             try:
-                facts = index_python_file(self.project_root, file)
+                facts = index_graph_file(self.project_root, file)
                 self.sqlite.replace_graph_file(
                     facts.file,
                     file_hash=facts.file_hash,
+                    language=facts.language,
                     symbols=facts.symbols,
                     imports=facts.imports,
                     references=facts.references,
@@ -1348,15 +1354,17 @@ class ExploreCache:
         indexed = 0
         totals = {"symbols": 0, "imports": 0, "references": 0}
         for file in action.get("files", []):
-            if not should_index_python_path(file):
+            file = self._normalize_project_relpath(file)
+            if not should_index_graph_path(file):
                 continue
             path = self.project_root / file
             if not path.is_file():
                 continue
-            facts = index_python_file(self.project_root, file)
+            facts = index_graph_file(self.project_root, file)
             result = self.sqlite.replace_graph_file(
                 facts.file,
                 file_hash=facts.file_hash,
+                language=facts.language,
                 symbols=facts.symbols,
                 imports=facts.imports,
                 references=facts.references,
@@ -1430,7 +1438,7 @@ class ExploreCache:
                     "graph_refresh",
                     "medium",
                     f"Index missing graph for {file}",
-                    "Known Python file has no graph facts yet.",
+                    "Known graph-indexable file has no graph facts yet.",
                     files=[file],
                     apply_supported=True,
                     command="explore-cache quality apply --kinds graph_refresh",
@@ -1677,13 +1685,13 @@ class ExploreCache:
         }
 
     def _observability_graph_health(self, index: IndexData, sessions: list[SessionRecord]) -> dict[str, Any]:
-        graph_stats = self.sqlite.graph_stats() if self.sqlite else {"indexed_files": 0, "files": [], "symbols": 0, "imports": 0, "references": 0}
-        known_files = self._known_python_files(index, sessions)
+        graph_stats = self.sqlite.graph_stats() if self.sqlite else {"indexed_files": 0, "files": [], "symbols": 0, "imports": 0, "references": 0, "by_language": {}}
+        known_files = self._known_graph_files(index, sessions)
         missing: list[str] = []
         stale: list[str] = []
         fresh = 0
         for file in known_files:
-            stored_hash = self.sqlite.graph_file_hash(file) if self.sqlite else None
+            stored_hash = self.sqlite.graph_file_hash(file, language=graph_language_for_path(file)) if self.sqlite else None
             if not stored_hash:
                 missing.append(file)
                 continue
@@ -1697,6 +1705,7 @@ class ExploreCache:
         return {
             **graph_stats,
             "known_python_files": len(known_files),
+            "known_graph_files": len(known_files),
             "fresh_known_files": fresh,
             "stale_files": len(stale),
             "stale_file_paths": stale[:20],
@@ -1706,7 +1715,7 @@ class ExploreCache:
             "orphan_graph_file_paths": orphan_files[:20],
         }
 
-    def _known_python_files(self, index: IndexData, sessions: list[SessionRecord]) -> list[str]:
+    def _known_graph_files(self, index: IndexData, sessions: list[SessionRecord]) -> list[str]:
         files: set[str] = set()
         for chunk in index.chunks.values():
             files.update(chunk.files)
@@ -1715,7 +1724,7 @@ class ExploreCache:
         return sorted(
             file
             for file in files
-            if should_index_python_path(file) and (self.project_root / file).is_file()
+            if should_index_graph_path(file) and (self.project_root / file).is_file()
         )
 
     def _current_file_hash(self, file: str) -> str | None:
@@ -2167,7 +2176,7 @@ class ExploreCache:
 
     def _ordered_limited_files(self, files: list[str], *, limit: int) -> list[str]:
         ordered: list[str] = []
-        for file in filter_sensitive_paths([_normalize_relpath(f) for f in files if f]):
+        for file in filter_sensitive_paths([self._normalize_project_relpath(f) for f in files if f]):
             if file not in ordered:
                 ordered.append(file)
             if len(ordered) >= limit:
@@ -2191,8 +2200,9 @@ class ExploreCache:
         candidates: list[str] = []
         for token in re.split(r"\s+", query.strip()):
             cleaned = token.strip("`'\" ,;:()[]{}")
-            if cleaned.endswith(".py") and (self.project_root / cleaned).exists():
-                candidates.append(_normalize_relpath(cleaned))
+            relpath = self._normalize_project_relpath(cleaned)
+            if should_index_graph_path(relpath) and (self.project_root / relpath).exists():
+                candidates.append(relpath)
         return sorted(set(filter_sensitive_paths(candidates)))
 
     def _lazy_refresh_graph_for_read_plan(self, files: list[str], limit: int = 8) -> list[str]:
@@ -2209,18 +2219,20 @@ class ExploreCache:
         return notes[:8]
 
     def _graph_file_status(self, file: str) -> str:
-        if not should_index_python_path(file):
+        file = self._normalize_project_relpath(file)
+        if not should_index_graph_path(file):
             return "skipped"
         path = self.project_root / file
         if not path.exists():
             return "missing_file"
         current_hash = self._graph_current_file_hash(file)
-        stored_hash = self.sqlite.graph_file_hash(file) if self.sqlite else None
+        stored_hash = self.sqlite.graph_file_hash(file, language=graph_language_for_path(file)) if self.sqlite else None
         if not stored_hash:
             return "missing"
         return "fresh" if stored_hash == current_hash else "stale"
 
     def _graph_current_file_hash(self, file: str) -> str:
+        file = self._normalize_project_relpath(file)
         text = (self.project_root / file).read_text(encoding="utf-8", errors="replace")
         return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
@@ -2278,7 +2290,24 @@ class ExploreCache:
         if not query.strip() or not self.sqlite:
             return []
         try:
-            return [self._graph_symbol_entry(row) for row in self.sqlite.search_symbols(query, limit=limit)]
+            rows: list[dict[str, Any]] = []
+            seen: set[tuple[str, str, int, str]] = set()
+            for candidate in self._graph_query_candidates(query):
+                for row in self.sqlite.search_symbols(candidate, limit=limit):
+                    rel_file = self._normalize_project_relpath(str(row.get("file") or ""))
+                    key = (
+                        rel_file,
+                        str(row.get("qualname") or row.get("name") or ""),
+                        int(row.get("line_start") or 0),
+                        str(row.get("language") or graph_language_for_path(rel_file) or "python"),
+                    )
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    rows.append(row)
+                    if len(rows) >= limit:
+                        return [self._graph_symbol_entry(item) for item in rows]
+            return [self._graph_symbol_entry(row) for row in rows]
         except Exception:
             return []
 
@@ -2286,9 +2315,53 @@ class ExploreCache:
         if not query.strip() or not self.sqlite:
             return []
         try:
-            return self.sqlite.impact_files(query, limit=limit)
+            merged: dict[str, dict[str, Any]] = {}
+            for candidate in self._graph_query_candidates(query):
+                for item in self.sqlite.impact_files(candidate, limit=limit):
+                    file = self._normalize_project_relpath(str(item.get("file") or ""))
+                    bucket = merged.setdefault(file, {"file": file, "matches": []})
+                    seen_matches = {
+                        (
+                            match.get("match"),
+                            match.get("kind"),
+                            int(match.get("line") or 0),
+                            match.get("language"),
+                        )
+                        for match in bucket["matches"]
+                    }
+                    for match in item.get("matches") or []:
+                        match = dict(match)
+                        match["file"] = file
+                        match_key = (
+                            match.get("match"),
+                            match.get("kind"),
+                            int(match.get("line") or 0),
+                            match.get("language"),
+                        )
+                        if match_key in seen_matches:
+                            continue
+                        seen_matches.add(match_key)
+                        bucket["matches"].append(match)
+                    if len(merged) >= limit:
+                        return list(merged.values())[:limit]
+            return list(merged.values())[:limit]
         except Exception:
             return []
+
+    def _graph_query_candidates(self, query: str) -> list[str]:
+        candidates: list[str] = []
+        stripped = query.strip()
+        if stripped:
+            candidates.append(stripped)
+        for token in re.split(r"[\s/\\:.,;(){}\[\]`'\"]+", stripped):
+            token = token.strip()
+            if len(token) < 2:
+                continue
+            if token.lower() in GRAPH_QUERY_TOKEN_STOP_WORDS:
+                continue
+            if token not in candidates:
+                candidates.append(token)
+        return candidates[:8]
 
     def _resolve_thread_session(
         self,
@@ -4279,16 +4352,18 @@ class ExploreCache:
 
     def _graph_symbol_entry(self, row: dict[str, Any]) -> dict[str, Any]:
         line = int(row.get("line_start") or 0)
+        file = self._normalize_project_relpath(str(row.get("file") or ""))
         return {
             "id": row.get("id"),
-            "file": row.get("file"),
+            "file": file,
+            "language": row.get("language") or graph_language_for_path(file) or "python",
             "name": row.get("name"),
             "qualname": row.get("qualname"),
             "kind": row.get("kind"),
             "line_start": line,
             "line_end": int(row.get("line_end") or 0),
             "signature": row.get("signature") or "",
-            "citation_uri": self._graph_citation_uri(str(row.get("file") or ""), line),
+            "citation_uri": self._graph_citation_uri(file, line),
         }
 
     def _leaf_payload(self, leaf: ChunkLeafRecord, *, score: float | None = None) -> dict[str, Any]:
@@ -4540,6 +4615,16 @@ class ExploreCache:
     def sync_status(self) -> dict[str, Any]:
         """Return sync status."""
         return self.sync.status()
+
+    def _normalize_project_relpath(self, path: str) -> str:
+        normalized = _normalize_relpath(path)
+        candidate = Path(normalized)
+        if candidate.is_absolute():
+            try:
+                return candidate.resolve().relative_to(self.project_root).as_posix()
+            except (OSError, ValueError):
+                return normalized
+        return normalized
 
 
 def _normalize_relpath(path: str) -> str:

@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS code_graph_runs (
 CREATE TABLE IF NOT EXISTS code_symbols (
     id              TEXT PRIMARY KEY,
     file            TEXT NOT NULL,
+    language        TEXT NOT NULL DEFAULT 'python',
     name            TEXT NOT NULL,
     qualname        TEXT NOT NULL DEFAULT '',
     kind            TEXT NOT NULL,
@@ -143,6 +144,7 @@ CREATE TABLE IF NOT EXISTS code_symbols (
 CREATE TABLE IF NOT EXISTS code_imports (
     id              TEXT PRIMARY KEY,
     file            TEXT NOT NULL,
+    language        TEXT NOT NULL DEFAULT 'python',
     module          TEXT NOT NULL DEFAULT '',
     name            TEXT NOT NULL DEFAULT '',
     alias           TEXT NOT NULL DEFAULT '',
@@ -155,6 +157,7 @@ CREATE TABLE IF NOT EXISTS code_imports (
 CREATE TABLE IF NOT EXISTS code_references (
     id              TEXT PRIMARY KEY,
     file            TEXT NOT NULL,
+    language        TEXT NOT NULL DEFAULT 'python',
     symbol_name     TEXT NOT NULL DEFAULT '',
     reference_name  TEXT NOT NULL DEFAULT '',
     kind            TEXT NOT NULL DEFAULT 'call',
@@ -239,6 +242,19 @@ class SqliteStore:
 
     def _migrate(self) -> None:
         self.conn.executescript(SCHEMA)
+        self._ensure_column("code_symbols", "language", "TEXT NOT NULL DEFAULT 'python'")
+        self._ensure_column("code_imports", "language", "TEXT NOT NULL DEFAULT 'python'")
+        self._ensure_column("code_references", "language", "TEXT NOT NULL DEFAULT 'python'")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_code_symbols_lang ON code_symbols(language)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_code_imports_lang ON code_imports(language)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_code_refs_lang ON code_references(language)")
+        self.conn.commit()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        rows = self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+        if column not in {str(row["name"]) for row in rows}:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.commit()
 
     # -- Search --
 
@@ -477,6 +493,7 @@ class SqliteStore:
         file: str,
         *,
         file_hash: str,
+        language: str = "python",
         symbols: list[dict[str, Any]],
         imports: list[dict[str, Any]],
         references: list[dict[str, Any]],
@@ -489,12 +506,13 @@ class SqliteStore:
         for idx, symbol in enumerate(symbols):
             self.conn.execute(
                 """INSERT OR REPLACE INTO code_symbols
-                    (id, file, name, qualname, kind, line_start, line_end,
+                    (id, file, language, name, qualname, kind, line_start, line_end,
                      col_start, col_end, signature, file_hash, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
-                    symbol.get("id") or _graph_id("sym", file, symbol.get("qualname") or symbol.get("name") or "", idx),
+                    symbol.get("id") or _graph_id("sym", language, file, symbol.get("qualname") or symbol.get("name") or "", idx),
                     file,
+                    symbol.get("language") or language,
                     symbol.get("name", ""),
                     symbol.get("qualname", symbol.get("name", "")),
                     symbol.get("kind", "symbol"),
@@ -510,11 +528,12 @@ class SqliteStore:
         for idx, imp in enumerate(imports):
             self.conn.execute(
                 """INSERT OR REPLACE INTO code_imports
-                    (id, file, module, name, alias, kind, line, file_hash, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (id, file, language, module, name, alias, kind, line, file_hash, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
-                    imp.get("id") or _graph_id("imp", file, imp.get("module") or imp.get("name") or "", idx),
+                    imp.get("id") or _graph_id("imp", language, file, imp.get("module") or imp.get("name") or "", idx),
                     file,
+                    imp.get("language") or language,
                     imp.get("module", ""),
                     imp.get("name", ""),
                     imp.get("alias", ""),
@@ -527,11 +546,12 @@ class SqliteStore:
         for idx, ref in enumerate(references):
             self.conn.execute(
                 """INSERT OR REPLACE INTO code_references
-                    (id, file, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (id, file, language, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
-                    ref.get("id") or _graph_id("ref", file, ref.get("reference_name") or "", idx),
+                    ref.get("id") or _graph_id("ref", language, file, ref.get("reference_name") or "", idx),
                     file,
+                    ref.get("language") or language,
                     ref.get("symbol_name", ""),
                     ref.get("reference_name", ""),
                     ref.get("kind", "call"),
@@ -562,40 +582,73 @@ class SqliteStore:
         )
         self.conn.commit()
 
-    def search_symbols(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search_symbols(self, query: str, limit: int = 20, language: str | None = None) -> list[dict[str, Any]]:
         like = f"%{query}%"
+        params: list[Any] = [like, like, like]
+        language_filter = ""
+        if language:
+            language_filter = " AND language = ?"
+            params.append(language)
+        params.extend([query, query, like, like])
+        params.append(limit)
         rows = self.conn.execute(
             """SELECT * FROM code_symbols
-               WHERE name LIKE ? OR qualname LIKE ? OR file LIKE ?
-               ORDER BY file, line_start LIMIT ?""",
-            [like, like, like, limit],
+               WHERE (name LIKE ? OR qualname LIKE ? OR file LIKE ?)"""
+            + language_filter +
+            """
+               ORDER BY
+                 CASE
+                   WHEN name = ? OR qualname = ? THEN 0
+                   WHEN name LIKE ? OR qualname LIKE ? THEN 1
+                   ELSE 2
+                 END,
+                 file,
+                 line_start
+               LIMIT ?""",
+            params,
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def impact_files(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def impact_files(self, query: str, limit: int = 20, language: str | None = None) -> list[dict[str, Any]]:
         like = f"%{query}%"
         files: dict[str, dict[str, Any]] = {}
+        symbol_params: list[Any] = [like, like]
+        ref_params: list[Any] = [like, like]
+        symbol_language = ""
+        ref_language = ""
+        if language:
+            symbol_language = " AND language = ?"
+            ref_language = " AND language = ?"
+            symbol_params.append(language)
+            ref_params.append(language)
         for row in self.conn.execute(
-            """SELECT file, name AS match, kind, line_start AS line
+            """SELECT file, language, name AS match, kind, line_start AS line
                FROM code_symbols
-               WHERE name LIKE ? OR qualname LIKE ?""",
-            [like, like],
+               WHERE (name LIKE ? OR qualname LIKE ?)"""
+            + symbol_language,
+            symbol_params,
         ).fetchall():
             files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
         for row in self.conn.execute(
-            """SELECT file, reference_name AS match, kind, line
+            """SELECT file, language, reference_name AS match, kind, line
                FROM code_references
-               WHERE reference_name LIKE ? OR symbol_name LIKE ?""",
-            [like, like],
+               WHERE (reference_name LIKE ? OR symbol_name LIKE ?)"""
+            + ref_language,
+            ref_params,
         ).fetchall():
                 files.setdefault(row["file"], {"file": row["file"], "matches": []})["matches"].append(dict(row))
         return list(files.values())[:limit]
 
-    def graph_file_hash(self, file: str) -> str | None:
+    def graph_file_hash(self, file: str, language: str | None = None) -> str | None:
         for table in ("code_symbols", "code_imports", "code_references"):
+            params: list[Any] = [file]
+            language_filter = ""
+            if language:
+                language_filter = " AND language = ?"
+                params.append(language)
             row = self.conn.execute(
-                f"SELECT file_hash FROM {table} WHERE file = ? LIMIT 1",
-                [file],
+                f"SELECT file_hash FROM {table} WHERE file = ?{language_filter} LIMIT 1",
+                params,
             ).fetchone()
             if row and row["file_hash"]:
                 return str(row["file_hash"])
@@ -616,7 +669,7 @@ class SqliteStore:
             return facts
         for file in facts:
             symbol_rows = self.conn.execute(
-                """SELECT file, name, qualname, kind, line_start, line_end, signature, file_hash, updated_at
+                """SELECT file, language, name, qualname, kind, line_start, line_end, signature, file_hash, updated_at
                    FROM code_symbols
                    WHERE file = ?
                    ORDER BY line_start, qualname
@@ -625,7 +678,7 @@ class SqliteStore:
             ).fetchall()
             facts[file]["symbols"] = [dict(row) for row in symbol_rows]
             import_rows = self.conn.execute(
-                """SELECT file, module, name, alias, kind, line, file_hash, updated_at
+                """SELECT file, language, module, name, alias, kind, line, file_hash, updated_at
                    FROM code_imports
                    WHERE file = ?
                    ORDER BY line, module, name
@@ -634,7 +687,7 @@ class SqliteStore:
             ).fetchall()
             facts[file]["imports"] = [dict(row) for row in import_rows]
             reference_rows = self.conn.execute(
-                """SELECT file, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at
+                """SELECT file, language, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at
                    FROM code_references
                    WHERE file = ?
                    ORDER BY line, reference_name
@@ -661,9 +714,19 @@ class SqliteStore:
                ORDER BY file"""
         ).fetchall()
         files = [str(row["file"]) for row in rows]
+        language_rows = self.conn.execute(
+            """SELECT language, COUNT(DISTINCT file) AS count FROM (
+                   SELECT file, language FROM code_symbols
+                   UNION ALL SELECT file, language FROM code_imports
+                   UNION ALL SELECT file, language FROM code_references
+               )
+               GROUP BY language
+               ORDER BY language"""
+        ).fetchall()
         return {
             "indexed_files": len(files),
             "files": files,
+            "by_language": {str(row["language"]): int(row["count"] or 0) for row in language_rows},
             **counts,
         }
 
@@ -934,8 +997,8 @@ def _content_hash(task: str, summary: str, files: list[str]) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
-def _graph_id(prefix: str, file: str, name: str, idx: int) -> str:
-    content = f"{prefix}||{file}||{name}||{idx}"
+def _graph_id(prefix: str, *parts: Any) -> str:
+    content = "||".join([prefix, *[str(part) for part in parts]])
     return f"{prefix}-{hashlib.sha1(content.encode('utf-8')).hexdigest()[:16]}"
 
 

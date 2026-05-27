@@ -1,7 +1,14 @@
 from pathlib import Path
 
 from explore_cache.core import ExploreCache
-from explore_cache.code_graph import discover_python_files, index_python_file, should_index_python_path
+from explore_cache.code_graph import (
+    discover_graph_files,
+    discover_python_files,
+    index_graph_file,
+    index_python_file,
+    should_index_graph_path,
+    should_index_python_path,
+)
 from explore_cache.mcp_server import ExploreCacheMCPServer
 
 
@@ -10,6 +17,17 @@ def test_should_index_python_path_filters_generated_and_sensitive():
     assert not should_index_python_path("explore-cache/chunks/x.py")
     assert not should_index_python_path(".venv/lib/site.py")
     assert not should_index_python_path(".env")
+
+
+def test_should_index_graph_path_supports_js_ts_and_filters_generated():
+    assert should_index_graph_path("src/app.tsx")
+    assert should_index_graph_path("src/app.jsx")
+    assert should_index_graph_path("src/app.mjs")
+    assert should_index_graph_path("src/app.tsx", language="typescript")
+    assert not should_index_graph_path("src/app.tsx", language="javascript")
+    assert not should_index_graph_path("node_modules/pkg/index.ts")
+    assert not should_index_graph_path("dist/app.js")
+    assert not should_index_graph_path(".env")
 
 
 def test_index_python_file_extracts_symbols_imports_and_calls(tmp_path: Path):
@@ -41,6 +59,55 @@ def test_discover_python_files_ignores_cache_dirs(tmp_path: Path):
     assert discover_python_files(tmp_path) == ["src/app.py"]
 
 
+def test_index_graph_file_extracts_javascript_and_typescript_facts(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Component.tsx").write_text(
+        "import React, { useMemo as memo } from 'react';\n"
+        "import type { Props } from './types';\n\n"
+        "export class Component {\n"
+        "  render(value: string) {\n"
+        "    return memo(() => helper(value));\n"
+        "  }\n"
+        "}\n\n"
+        "export function helper(value: string) {\n"
+        "  return value.trim();\n"
+        "}\n\n"
+        "export const loadData = async (id: string) => fetch(id);\n",
+        encoding="utf-8",
+    )
+    facts = index_graph_file(tmp_path, "src/Component.tsx")
+    assert facts.language == "typescript"
+    assert {item["module"] for item in facts.imports} == {"react", "./types"}
+    assert {"Component", "Component.render", "helper", "loadData"}.issubset(
+        {item["qualname"] for item in facts.symbols}
+    )
+    assert {"memo", "helper", "value.trim", "fetch"}.issubset(
+        {item["reference_name"] for item in facts.references}
+    )
+
+
+def test_index_graph_file_javascript_syntax_like_content_does_not_raise(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "broken.js").write_text("export function broken( {\n  call(\n", encoding="utf-8")
+    facts = index_graph_file(tmp_path, "src/broken.js")
+    assert facts.file == "src/broken.js"
+    assert facts.language == "javascript"
+
+
+def test_index_graph_file_clears_one_line_class_scope(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.ts").write_text(
+        "export class Empty {}\n"
+        "function afterClass() {\n"
+        "  return runLater();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    facts = index_graph_file(tmp_path, "src/app.ts")
+    assert "afterClass" in {item["qualname"] for item in facts.symbols}
+    assert "Empty.afterClass" not in {item["qualname"] for item in facts.symbols}
+
+
 def test_explore_cache_graph_index_symbols_and_impact(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text(
@@ -55,6 +122,65 @@ def test_explore_cache_graph_index_symbols_and_impact(tmp_path: Path):
     assert "explore-cache://graph/src/app.py#L4" in symbols_payload
     impact_payload = cache.graph_impact("helper")
     assert "src/app.py" in impact_payload
+
+
+def test_explore_cache_graph_index_discovers_python_and_js_ts(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("def run_py():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "src" / "Component.tsx").write_text(
+        "export const Component = () => renderView();\n",
+        encoding="utf-8",
+    )
+    cache = ExploreCache(str(tmp_path))
+    index_payload = cache.graph_index()
+    assert '"files_indexed": 2' in index_payload
+    symbols_payload = cache.graph_symbols("Component", language="typescript")
+    assert "explore-cache://graph/src/Component.tsx#L1" in symbols_payload
+    assert '"language": "typescript"' in symbols_payload
+
+
+def test_graph_index_normalizes_project_absolute_paths(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "Component.tsx"
+    target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
+    cache = ExploreCache(str(tmp_path))
+    cache.graph_index(files=[str(target)])
+    payload = cache.graph_symbols("Component")
+    assert "explore-cache://graph/src/Component.tsx#L1" in payload
+    assert str(tmp_path) not in payload
+
+
+def test_graph_symbol_output_normalizes_existing_absolute_rows(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "Component.tsx"
+    target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
+    cache = ExploreCache(str(tmp_path))
+    facts = index_graph_file(tmp_path, "src/Component.tsx")
+    cache.init()
+    cache.sqlite.replace_graph_file(
+        str(target),
+        file_hash=facts.file_hash,
+        language=facts.language,
+        symbols=facts.symbols,
+        imports=facts.imports,
+        references=facts.references,
+    )
+    payload = cache.graph_symbols("Component")
+    assert "explore-cache://graph/src/Component.tsx#L1" in payload
+    assert str(tmp_path) not in payload
+
+
+def test_graph_symbol_search_prioritizes_symbol_matches_over_file_matches(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "App.tsx").write_text(
+        "export class ProfileCard {}\n"
+        "export const App = () => renderView();\n",
+        encoding="utf-8",
+    )
+    cache = ExploreCache(str(tmp_path))
+    cache.graph_index()
+    results = cache.graph_symbols("App", language="typescript")
+    assert results.index('"name": "App"') < results.index('"name": "ProfileCard"')
 
 
 def test_read_plan_uses_graph_when_leaf_cache_is_weak(tmp_path: Path):
@@ -115,6 +241,28 @@ def test_read_plan_lazy_refreshes_only_stale_candidate_files(tmp_path: Path):
     assert cache.graph_symbols("new_name")
 
 
+def test_read_plan_uses_js_ts_graph_candidate_without_full_scan(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "Component.tsx"
+    target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
+    (tmp_path / "src" / "legacy.js").write_text("export function legacyRun() {}\n", encoding="utf-8")
+    cache = ExploreCache(str(tmp_path))
+    cache.graph_index(files=["src/legacy.js"])
+    result = cache.observe_and_maybe_write(
+        task="inspect Component",
+        lookup_query="src/Component.tsx Component",
+        lifecycle_phase="task_start",
+        lookup_mode="auto",
+        response_mode="minimal",
+    )
+    read_plan = result["read_plan"]
+    assert read_plan["graph_confidence"] == "high"
+    assert read_plan["next_action"] == "read_suggested_files"
+    assert "src/Component.tsx" in read_plan["read_files_if_needed"]
+    assert "src/legacy.js" not in read_plan["read_files_if_needed"]
+    assert any(note == "graph_missing:src/Component.tsx" for note in read_plan["freshness_notes"])
+
+
 def test_read_plan_does_not_full_scan_when_no_candidate_file(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "planner.py").write_text("def hidden():\n    return True\n", encoding="utf-8")
@@ -148,3 +296,15 @@ def test_mcp_graph_tools_are_listed_and_callable(tmp_path: Path):
         }
     )
     assert "files_indexed" in indexed["result"]["content"][0]["text"]
+    ts_indexed = server._handle(
+        {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "id": 4,
+            "params": {
+                "name": "graph-index",
+                "arguments": {"files": ["src/app.py"], "language": "python"},
+            },
+        }
+    )
+    assert '"language": "python"' in ts_indexed["result"]["content"][0]["text"]

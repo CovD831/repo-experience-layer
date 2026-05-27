@@ -66,16 +66,19 @@ def build_parser() -> argparse.ArgumentParser:
     gp = graph_sub.add_parser("index")
     gp.add_argument("--project", default=".")
     gp.add_argument("--files", nargs="*")
+    gp.add_argument("--language", choices=["python", "javascript", "typescript"])
     gp.add_argument("--format", choices=["json", "text"], default="json")
     gp = graph_sub.add_parser("symbols")
     gp.add_argument("--project", default=".")
     gp.add_argument("--query", required=True)
     gp.add_argument("--limit", type=int, default=20)
+    gp.add_argument("--language", choices=["python", "javascript", "typescript"])
     gp.add_argument("--format", choices=["json", "text"], default="json")
     gp = graph_sub.add_parser("impact")
     gp.add_argument("--project", default=".")
     gp.add_argument("--query", required=True)
     gp.add_argument("--limit", type=int, default=20)
+    gp.add_argument("--language", choices=["python", "javascript", "typescript"])
     gp.add_argument("--format", choices=["json", "text"], default="json")
 
     p = sub.add_parser("status")
@@ -382,11 +385,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(cache.get_chunks(args.ids, output_format=args.format))
     elif args.command == "graph":
         if args.action == "index":
-            sys.stdout.write(cache.graph_index(files=args.files, output_format=args.format))
+            sys.stdout.write(cache.graph_index(files=args.files, language=args.language, output_format=args.format))
         elif args.action == "symbols":
-            sys.stdout.write(cache.graph_symbols(args.query, limit=args.limit, output_format=args.format))
+            sys.stdout.write(cache.graph_symbols(args.query, limit=args.limit, language=args.language, output_format=args.format))
         elif args.action == "impact":
-            sys.stdout.write(cache.graph_impact(args.query, limit=args.limit, output_format=args.format))
+            sys.stdout.write(cache.graph_impact(args.query, limit=args.limit, language=args.language, output_format=args.format))
     elif args.command == "status":
         sys.stdout.write(cache.status(args.show, args.list, args.rebuild_index))
     elif args.command == "maintenance":

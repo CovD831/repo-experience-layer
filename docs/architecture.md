@@ -5,7 +5,7 @@ Explore Cache 的核心定位是“本地、被动、可验证的探索记忆”
 ## 核心模型
 
 - **Chunk**：一次可复用探索结果的持久化文档，包含任务、文件列表、标签、摘要、freshness metadata。
-- **Code Graph**：从项目源码提取的结构事实层，保存 symbols、imports、references/calls 和文件级 freshness。
+- **Code Graph**：从项目源码提取的结构事实层，保存 language、symbols、imports、references/calls 和文件级 freshness。
 - **Knowledge Leaf**：chunk 内的细粒度可检索单元，可表示 summary、file、module、pattern、decision 等。每个 leaf 有稳定 ID、anchor、source_kind/source_root、files/symbols/tags 和 citation。
 - **Session**：一次 agent 工作过程，用于收集事件、文件和摘要，并在收尾时判断是否写入 chunk。
 - **Freshness**：根据 git 状态、文件变更和目录关系判断 chunk 是否仍可安全注入。
@@ -20,7 +20,7 @@ chunk 与数据库是双层对应关系：
 - `explore-cache/chunks/<chunk-id>.md` ↔ SQLite `chunks` 行。
 - chunk frontmatter / body 中的 leaf anchor ↔ SQLite `chunk_leaves` 行。
 - `chunk_leaves_fts` 负责 leaf 级全文检索，citation 形如 `explore-cache://chunk/<chunk-id>#leaf/<leaf-id>`。
-- code graph 存在同一个 SQLite 中，可从源码重建，不替代 chunks/leaves 的探索记忆。
+- code graph 存在同一个 SQLite 中，可从源码重建；当前支持 Python AST 与 JavaScript / TypeScript / JSX / TSX 轻量启发式索引，不替代 chunks/leaves 的探索记忆。
 
 `source_kind` 是统一维度而不是另一套存储。workspace、本项目文档、reference repo、vendor 代码都进入同一套 leaf/graph 模型，只通过 `source_kind` / `source_root` 区分来源。
 
@@ -30,9 +30,9 @@ chunk 与数据库是双层对应关系：
 
 `lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。
 
-高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python code graph 的结构查询。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：memory_confidence、graph_confidence、freshness_notes、next_action、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
+高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python / JS / TS code graph 的结构查询，并可用 `language` 过滤。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：memory_confidence、graph_confidence、freshness_notes、next_action、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
 
-Auto-read v2 不在 task_start 全量扫描 graph。它只对 read_plan 能推断出的候选 Python 文件做懒刷新：graph 缺失或 file_hash 过期时重建这些文件的 symbols/imports/references；无法推断候选文件时返回 no_match，不主动全仓索引。
+Auto-read v2 不在 task_start 全量扫描 graph。它只对 read_plan 能推断出的候选可索引文件做懒刷新：graph 缺失或 file_hash 过期时重建这些文件的 symbols/imports/references；无法推断候选文件时返回 no_match，不主动全仓索引。
 
 ## 自动捕获
 
@@ -49,7 +49,7 @@ Auto-read v2 不在 task_start 全量扫描 graph。它只对 read_plan 能推�
 
 敏感内容过滤在捕获前执行：敏感路径、secret 行和 `<private>...</private>` 块不会进入 summary 或事件文本。
 
-写入通过确定性 semantic leaf extractor 将 session 拆成 summary/file/module/test/decision leaves。Auto-write v2 在写入前只对 session 已读且可索引的 Python 文件做懒 graph index，不扫描目录或全仓；如果文件语法错误或 graph 索引失败，会降级为普通 semantic leaves。
+写入通过确定性 semantic leaf extractor 将 session 拆成 summary/file/module/test/decision leaves。Auto-write v2 在写入前只对 session 已读且可索引的 Python / JS / TS 文件做懒 graph index，不扫描目录或全仓；如果文件语法错误或 graph 索引失败，会降级为普通 semantic leaves。
 
 file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保存 `graph_symbols`、`graph_imports`、`graph_references`，leaf evidence 正文只写简短计数，避免 lookup token 膨胀。leaf 需要足够 summary、文件 evidence 或测试命令 evidence；同一 chunk 内按 kind、source_root、files 和标准化 summary 去重。`write_result` 会报告 leaves_written、leaves_skipped、leaf_kinds、read_plan_ready，以及 graph_files_indexed、graph_symbols_attached、graph_imports_attached、graph_references_attached。
 
@@ -63,7 +63,7 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 `report` / `stats` 共享同一套 observability payload。完整 report 汇总 auto-read 命中率、read_plan confidence、auto-write 决策与 graph-aware 写入统计、leaf quality、graph health、relations 和 session health；stats 只暴露紧凑摘要。MCP 同样提供 `stats` / `report`，方便 agent 在不打开 viewer 的情况下读取诊断结果。
 
-`quality plan` 在 observability 基础上生成维护建议；`quality apply` 只执行低风险动作：刷新指定 Python graph、创建 pending relation。duplicate leaf、stale chunk、session cleanup 和 relation verdict 都只给建议，不自动删除、合并或裁决。
+`quality plan` 在 observability 基础上生成维护建议；`quality apply` 只执行低风险动作：刷新指定 code graph、创建 pending relation。duplicate leaf、stale chunk、session cleanup 和 relation verdict 都只给建议，不自动删除、合并或裁决。
 
 `explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability cards、quality actions、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/quality`、`/api/graph`、`/api/actions`。Viewer 不作为默认后台服务，也不修改缓存数据。
 

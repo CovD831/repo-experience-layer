@@ -381,6 +381,7 @@ class ExploreCacheMCPServer:
             raise JSONRPCError(JSONRPC_INVALID_PARAMS, "graph-index.format must be 'json' or 'text'")
         return self.cache.graph_index(
             files=self._optional_string_list(arguments, "files"),
+            language=self._optional_str(arguments, "language", None),
             output_format=output_format,
         )
 
@@ -391,6 +392,7 @@ class ExploreCacheMCPServer:
         return self.cache.graph_symbols(
             self._require_str(arguments, "query"),
             limit=self._optional_int(arguments, "limit", 20),
+            language=self._optional_str(arguments, "language", None),
             output_format=output_format,
         )
 
@@ -401,6 +403,7 @@ class ExploreCacheMCPServer:
         return self.cache.graph_impact(
             self._require_str(arguments, "query"),
             limit=self._optional_int(arguments, "limit", 20),
+            language=self._optional_str(arguments, "language", None),
             output_format=output_format,
         )
 
@@ -751,23 +754,25 @@ class ExploreCacheMCPServer:
             },
             {
                 "name": "graph-index",
-                "description": "Index Python source files into the local code graph.",
+                "description": "Index Python, JavaScript, and TypeScript source files into the local code graph.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "files": {"type": "array", "items": {"type": "string"}},
+                        "language": {"type": "string", "enum": ["python", "javascript", "typescript"]},
                         "format": {"type": "string", "enum": ["json", "text"]},
                     },
                 },
             },
             {
                 "name": "graph-symbols",
-                "description": "Search indexed Python code symbols.",
+                "description": "Search indexed code symbols.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string"},
                         "limit": {"type": "integer"},
+                        "language": {"type": "string", "enum": ["python", "javascript", "typescript"]},
                         "format": {"type": "string", "enum": ["json", "text"]},
                     },
                     "required": ["query"],
@@ -781,6 +786,7 @@ class ExploreCacheMCPServer:
                     "properties": {
                         "query": {"type": "string"},
                         "limit": {"type": "integer"},
+                        "language": {"type": "string", "enum": ["python", "javascript", "typescript"]},
                         "format": {"type": "string", "enum": ["json", "text"]},
                     },
                     "required": ["query"],

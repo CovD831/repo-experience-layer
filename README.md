@@ -37,10 +37,10 @@ explore-cache write --project /path/to/repo \
 ## 核心能力
 
 - **持久化探索块**：记录任务、文件、标签和摘要，作为跨会话外部记忆。
-- **Python code graph**：用标准库 AST 索引 symbols、imports 和 references，作为结构事实层辅助自动读。
+- **多语言 code graph**：用标准库解析 Python，并用轻量启发式索引 JavaScript / TypeScript / JSX / TSX 的 symbols、imports 和 references，作为结构事实层辅助自动读。
 - **细粒度 knowledge leaves**：chunk 是持久化文档，leaf 是可检索/可注入的最小知识单元；lookup/search 会返回 `leaf_hits` 和 `#leaf/` citation。
 - **自动读计划**：`explore-workflow` 在 task_start 会基于 leaf 命中生成 `read_plan`，提示缓存可信度、建议展开项和必要时要真实读取的文件。
-- **自动写语义 leaf**：auto-write 会确定性生成 summary/file/module/test/decision leaves；对已读 Python 文件懒索引 code graph，并把 symbols/imports/references 作为 graph-aware evidence 挂到 file/module leaves。
+- **自动写语义 leaf**：auto-write 会确定性生成 summary/file/module/test/decision leaves；对已读且可索引的 Python / JS / TS 文件懒索引 code graph，并把 symbols/imports/references 作为 graph-aware evidence 挂到 file/module leaves。
 - **Git freshness**：根据文件和目录变更判断缓存是否仍然适合注入。
 - **自动捕获**：Claude Code hooks、MCP workflow、Codex Desktop lifecycle 可在合适时机沉淀探索结果。
 - **MCP 工作流**：`explore-workflow` / `explore_workflow` 统一 lookup、会话跟踪、事件观察和可选 auto-write。
@@ -119,7 +119,7 @@ explore-cache sync import --project . --source-dir /path/to/remote/sync
 |------|------|
 | `lookup` | 搜索缓存的代码探索结果 |
 | `search` / `timeline` / `get-chunks` | 渐进式检索：紧凑索引、时间线、批量详情 |
-| `graph-index` / `graph-symbols` / `graph-impact` | Python code graph 索引、symbol 查询和影响文件查询 |
+| `graph-index` / `graph-symbols` / `graph-impact` | Python / JS / TS code graph 索引、symbol 查询和影响文件查询 |
 | `write` | 持久化探索发现 |
 | `session-start` / `session-end` | 跟踪会话生命周期 |
 | `session-summary` / `session-show` | 查看会话摘要或原始记录 |
@@ -132,6 +132,6 @@ explore-cache sync import --project . --source-dir /path/to/remote/sync
 
 ## 架构概览
 
-Explore Cache 的权威存储是项目下的 `explore-cache/` 文件数据；SQLite FTS5 是可选搜索加速层。每个 chunk 文件可以包含多个 knowledge leaf，SQLite 中的 `chunk_leaves` / `chunk_leaves_fts` 与 chunk 内 anchor 对应；Python code graph 也存入同一个 SQLite，用于 symbols/imports/references 查询、read_plan 推荐，以及 auto-write v2 的 leaf evidence enrichment。MCP server 暴露给各类 agent，Claude hooks 和 Codex Desktop lifecycle 负责尽量无感地触发 lookup 与 wrap-up。
+Explore Cache 的权威存储是项目下的 `explore-cache/` 文件数据；SQLite FTS5 是可选搜索加速层。每个 chunk 文件可以包含多个 knowledge leaf，SQLite 中的 `chunk_leaves` / `chunk_leaves_fts` 与 chunk 内 anchor 对应；多语言 code graph 也存入同一个 SQLite，用于 symbols/imports/references 查询、read_plan 推荐，以及 auto-write v2 的 leaf evidence enrichment。MCP server 暴露给各类 agent，Claude hooks 和 Codex Desktop lifecycle 负责尽量无感地触发 lookup 与 wrap-up。
 
 更完整的设计说明见 [docs/architecture.md](docs/architecture.md)。
