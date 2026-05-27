@@ -122,6 +122,51 @@ class ExploreCacheTests(unittest.TestCase):
             report = json.loads(cache.report("json"))
             self.assertEqual(report["chunks"], 0)
             self.assertIsNone(report["benchmark"])
+            self.assertIn("observability", report)
+            self.assertEqual(report["observability"]["auto_read"]["lookup_count"], 0)
+            self.assertEqual(report["observability"]["graph_health"]["indexed_files"], 0)
+
+    def test_report_observability_tracks_graph_leaf_and_stale_health(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "service.py").write_text(
+                "import os\n\n"
+                "def helper():\n"
+                "    return os.getcwd()\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "other.py").write_text("def other():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("observability auto write")
+            result = cache.end_session(
+                session.session_id,
+                files=["src/service.py", "src/other.py"],
+                summary="Decision: observability should report graph-aware leaf evidence.",
+            )
+            self.assertIn(result["decision"], {"written", "updated"})
+            (root / "src" / "service.py").write_text(
+                "import os\n\n"
+                "def helper():\n"
+                "    return os.getcwd()\n\n"
+                "def changed():\n"
+                "    return helper()\n",
+                encoding="utf-8",
+            )
+
+            report = json.loads(cache.report("json"))
+            observability = report["observability"]
+            self.assertGreaterEqual(observability["leaf_quality"]["graph_evidence_leaves"], 1)
+            self.assertGreaterEqual(observability["graph_health"]["indexed_files"], 2)
+            self.assertEqual(observability["graph_health"]["stale_files"], 1)
+            self.assertIn("stale_graph_files", observability["top_warnings"])
+            self.assertIn("observability_summary", json.loads(cache.stats("json")))
 
     def test_maintenance_reports_and_removes_missing_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -743,6 +788,22 @@ class ExploreCacheTests(unittest.TestCase):
                 cwd=Path(__file__).resolve().parent.parent,
             ).stdout)
             self.assertIn("summary_payload", obs)
+            stats = json.loads(subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "stats", "--project", str(root), "--format", "json"],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertIn("observability_summary", stats)
+            report = json.loads(subprocess.run(
+                ["python3", "-m", "explore_cache.cli", "report", "--project", str(root), "--format", "json"],
+                check=True,
+                capture_output=True,
+                text=True,
+                cwd=Path(__file__).resolve().parent.parent,
+            ).stdout)
+            self.assertIn("observability", report)
             summary = json.loads(subprocess.run(
                 ["python3", "-m", "explore_cache.cli", "session-summary", "--project", str(root), "--session-id", session["session_id"], "--format", "json"],
                 check=True,
@@ -917,6 +978,19 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(content_type, "application/json; charset=utf-8")
             self.assertEqual(json.loads(body)[0]["id"], chunk["id"])
 
+            report_body, report_type, report_status = viewer_payload(cache, "/api/report")
+            self.assertEqual(report_status, 200)
+            self.assertEqual(report_type, "application/json; charset=utf-8")
+            self.assertIn("observability", json.loads(report_body))
+
+            quality_body, _quality_type, quality_status = viewer_payload(cache, "/api/quality")
+            self.assertEqual(quality_status, 200)
+            self.assertIn("total_leaves", json.loads(quality_body))
+
+            graph_body, _graph_type, graph_status = viewer_payload(cache, "/api/graph")
+            self.assertEqual(graph_status, 200)
+            self.assertIn("indexed_files", json.loads(graph_body))
+
             detail_body, _content_type, detail_status = viewer_payload(cache, f"/api/chunks/{chunk['id']}")
             self.assertEqual(detail_status, 200)
             self.assertEqual(json.loads(detail_body)["chunks"][0]["citation_uri"], f"explore-cache://chunk/{chunk['id']}")
@@ -925,6 +999,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(html_status, 200)
             self.assertEqual(html_type, "text/html; charset=utf-8")
             self.assertIn("Explore Cache Viewer", html)
+            self.assertIn("Observability", html)
+            self.assertIn("Auto-read", html)
+            self.assertIn("/api/quality", html)
 
             after = {
                 "index": (root / "explore-cache" / "index.json").read_text(encoding="utf-8"),
@@ -1051,6 +1128,9 @@ class ExploreCacheTests(unittest.TestCase):
             server = ExploreCacheMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+            tool_names = {tool["name"] for tool in listed["result"]["tools"]}
+            self.assertIn("stats", tool_names)
+            self.assertIn("report", tool_names)
             workflow_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore-workflow")
             alias_schema = next(tool for tool in listed["result"]["tools"] if tool["name"] == "explore_workflow")
             props = workflow_schema["inputSchema"]["properties"]
@@ -1064,6 +1144,28 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("response_mode", props)
             self.assertIn("silent", props["response_mode"]["enum"])
             self.assertIn("attention", props["response_mode"]["enum"])
+
+            stats_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 20,
+                    "params": {"name": "stats", "arguments": {"format": "json"}},
+                }
+            )
+            stats_payload = json.loads(stats_called["result"]["content"][0]["text"])
+            self.assertIn("observability_summary", stats_payload)
+
+            report_called = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 21,
+                    "params": {"name": "report", "arguments": {"format": "json"}},
+                }
+            )
+            report_payload = json.loads(report_called["result"]["content"][0]["text"])
+            self.assertIn("observability", report_payload)
 
             called = server._handle(
                 {
@@ -1147,6 +1249,13 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIsNone(observe.get("lookup_hit"))
             summary = json.loads(cache.session_summary(start["session_id"], output_format="json"))
             self.assertEqual(summary["lookup_count"], 1)
+            self.assertEqual(summary["event_counts"]["read_plan"], 1)
+            session_payload = json.loads((root / "explore-cache" / "sessions" / f"{start['session_id']}.json").read_text(encoding="utf-8"))
+            read_plan_events = [event for event in session_payload["events"] if event["type"] == "read_plan"]
+            self.assertEqual(read_plan_events[0]["payload"]["cache_confidence"], "none")
+            report = json.loads(cache.report("json"))
+            self.assertEqual(report["observability"]["auto_read"]["read_plan_count"], 1)
+            self.assertEqual(report["observability"]["auto_read"]["next_actions"]["no_match"], 1)
 
     def test_explore_workflow_read_plan_high_confidence_with_leaf_hits(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -51,6 +51,8 @@ class ExploreCacheMCPServer:
             "get-chunks": self._tool_get_chunks,
             "write": self._tool_write,
             "status": self._tool_status,
+            "stats": self._tool_stats,
+            "report": self._tool_report,
             "maintenance": self._tool_maintenance,
             "invalidate": self._tool_invalidate,
             "session-start": self._tool_session_start,
@@ -281,6 +283,22 @@ class ExploreCacheMCPServer:
         list_only = self._optional_bool(arguments, "list", False)
         rebuild_index = self._optional_bool(arguments, "rebuild_index", False)
         return self.cache.status(show, list_only, rebuild_index)
+
+    def _tool_stats(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "text"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "stats.format must be 'json' or 'text'")
+        return self.cache.stats(output_format)
+
+    def _tool_report(self, arguments: dict[str, Any]) -> str:
+        output_format = self._optional_str(arguments, "format", "json")
+        if output_format not in {"json", "markdown"}:
+            raise JSONRPCError(JSONRPC_INVALID_PARAMS, "report.format must be 'json' or 'markdown'")
+        return self.cache.report(
+            output_format=output_format,
+            deepseek_api_key=self._optional_str(arguments, "deepseek_api_key", None),
+            deepseek_model=self._optional_str(arguments, "deepseek_model", "deepseek-v4-flash"),
+        )
 
     def _tool_maintenance(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return self.cache.maintenance(
@@ -568,6 +586,28 @@ class ExploreCacheMCPServer:
                         "show": {"type": "string"},
                         "list": {"type": "boolean"},
                         "rebuild_index": {"type": "boolean"},
+                    },
+                },
+            },
+            {
+                "name": "stats",
+                "description": "Return compact cache usage and observability counters.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "format": {"type": "string", "enum": ["json", "text"]},
+                    },
+                },
+            },
+            {
+                "name": "report",
+                "description": "Return the full cache observability and quality report.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "format": {"type": "string", "enum": ["json", "markdown"]},
+                        "deepseek_api_key": {"type": "string"},
+                        "deepseek_model": {"type": "string"},
                     },
                 },
             },

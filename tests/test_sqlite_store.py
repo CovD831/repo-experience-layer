@@ -275,6 +275,76 @@ class TestSqliteStore:
         assert facts["src/missing.py"] == {"symbols": [], "imports": [], "references": []}
         assert "src/b.py" not in facts
 
+    def test_graph_and_leaf_quality_stats(self, store):
+        store.replace_graph_file(
+            "src/a.py",
+            file_hash="hash-1",
+            symbols=[{"name": "Service", "qualname": "Service", "kind": "class", "line_start": 1}],
+            imports=[{"module": "os", "name": "os", "kind": "import", "line": 1}],
+            references=[{"symbol_name": "Service.run", "reference_name": "helper", "kind": "call", "line": 3}],
+        )
+        now = _iso_now()
+        store.upsert_chunk(
+            "chunk-1",
+            "path.md",
+            "inspect service",
+            "Reusable summary about Service behavior.",
+            ["graph"],
+            ["src/a.py"],
+            ["src"],
+            now,
+            now,
+        )
+        store.replace_chunk_leaves(
+            "chunk-1",
+            [
+                {
+                    "id": "leaf-1",
+                    "chunk_id": "chunk-1",
+                    "anchor": "file-a",
+                    "title": "src/a.py",
+                    "kind": "file",
+                    "source_kind": "workspace",
+                    "source_root": ".",
+                    "summary": "Reusable summary about Service behavior.",
+                    "evidence": "Task: inspect",
+                    "files": ["src/a.py"],
+                    "tags": ["graph"],
+                    "symbols": ["Service"],
+                    "metadata": {"graph_symbols": [{"qualname": "Service"}]},
+                },
+                {
+                    "id": "leaf-2",
+                    "chunk_id": "chunk-1",
+                    "anchor": "file-a-copy",
+                    "title": "src/a.py",
+                    "kind": "file",
+                    "source_kind": "workspace",
+                    "source_root": ".",
+                    "summary": "Reusable summary about Service behavior.",
+                    "evidence": "Task: inspect",
+                    "files": ["src/a.py"],
+                    "tags": ["graph"],
+                    "symbols": ["Service"],
+                    "metadata": {},
+                },
+            ],
+            created_at=now,
+            updated_at=now,
+        )
+
+        graph_stats = store.graph_stats()
+        assert graph_stats["indexed_files"] == 1
+        assert graph_stats["symbols"] == 1
+        assert graph_stats["imports"] == 1
+        assert graph_stats["references"] == 1
+
+        leaf_stats = store.leaf_quality_stats()
+        assert leaf_stats["total_leaves"] == 2
+        assert leaf_stats["by_kind"]["file"] == 2
+        assert leaf_stats["graph_evidence_leaves"] == 1
+        assert leaf_stats["duplicate_signature_count"] == 1
+
     def test_wal_mode(self, store):
         row = store.conn.execute("PRAGMA journal_mode").fetchone()
         assert row[0] == "wal"

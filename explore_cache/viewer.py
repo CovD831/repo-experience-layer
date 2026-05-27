@@ -16,6 +16,12 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
         return _html(_render_home(cache)), "text/html; charset=utf-8", 200
     if route == "/api/status":
         return cache.status(), "text/plain; charset=utf-8", 200
+    if route == "/api/report":
+        return cache.report("json"), "application/json; charset=utf-8", 200
+    if route == "/api/quality":
+        return _json(_observability_payload(cache)["leaf_quality"]), "application/json; charset=utf-8", 200
+    if route == "/api/graph":
+        return _json(_observability_payload(cache)["graph_health"]), "application/json; charset=utf-8", 200
     if route == "/api/chunks":
         return _json(_chunk_list(cache)), "application/json; charset=utf-8", 200
     if route.startswith("/api/chunks/"):
@@ -103,6 +109,24 @@ def _session_list(cache: ExploreCache) -> list[dict[str, Any]]:
 def _render_home(cache: ExploreCache) -> str:
     chunks = _chunk_list(cache)
     sessions = _session_list(cache)
+    observability = _observability_payload(cache)
+    summary = observability.get("summary", {})
+    cards = [
+        ("Auto-read", f"hit_rate={summary.get('auto_read_hit_rate', 0):.3f}"),
+        ("Auto-write", f"success_rate={summary.get('auto_write_success_rate', 0):.3f}"),
+        ("Leaf quality", f"graph_coverage={summary.get('leaf_graph_evidence_coverage', 0):.3f}"),
+        ("Graph health", f"stale={summary.get('graph_stale_files', 0)} missing={summary.get('graph_missing_files', 0)}"),
+        ("Relations", f"candidates={observability.get('relations_quality', {}).get('candidate_count', 0)}"),
+        ("Sessions", f"active={observability.get('session_health', {}).get('active', 0)} ended={observability.get('session_health', {}).get('ended', 0)}"),
+    ]
+    card_items = "\n".join(
+        f"<div class=\"card\"><strong>{_escape(title)}</strong><br><code>{_escape(value)}</code></div>"
+        for title, value in cards
+    )
+    warning_items = "\n".join(
+        f"<li><code>{_escape(str(warning))}</code></li>"
+        for warning in observability.get("top_warnings", [])[:10]
+    ) or "<li>none</li>"
     chunk_items = "\n".join(
         f"<li><code>{_escape(chunk['id'])}</code> [{_escape(chunk['freshness_status'])}] "
         f"{_escape(', '.join(chunk['files']))}</li>"
@@ -121,11 +145,17 @@ def _render_home(cache: ExploreCache) -> str:
   <style>
     body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 2rem; line-height: 1.4; }}
     code {{ background: #f3f4f6; padding: 0.1rem 0.25rem; border-radius: 4px; }}
+    .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; margin: 1rem 0; }}
+    .card {{ border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.75rem; background: #fafafa; }}
   </style>
 </head>
 <body>
   <h1>Explore Cache Viewer</h1>
   <p>Read-only local cache view.</p>
+  <h2>Observability</h2>
+  <div class="cards">{card_items}</div>
+  <h3>Top warnings</h3>
+  <ul>{warning_items}</ul>
   <h2>Chunks</h2>
   <ul>{chunk_items}</ul>
   <h2>Sessions</h2>
@@ -133,6 +163,9 @@ def _render_home(cache: ExploreCache) -> str:
   <h2>API</h2>
   <ul>
     <li><code>/api/status</code></li>
+    <li><code>/api/report</code></li>
+    <li><code>/api/quality</code></li>
+    <li><code>/api/graph</code></li>
     <li><code>/api/chunks</code></li>
     <li><code>/api/sessions</code></li>
     <li><code>/api/relations</code></li>
@@ -147,6 +180,12 @@ def _json(payload: Any) -> str:
 
 def _html(payload: str) -> str:
     return payload
+
+
+def _observability_payload(cache: ExploreCache) -> dict[str, Any]:
+    report = json.loads(cache.report("json"))
+    observability = report.get("observability") or {}
+    return observability if isinstance(observability, dict) else {}
 
 
 def _escape(value: str) -> str:

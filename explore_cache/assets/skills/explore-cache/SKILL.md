@@ -62,3 +62,5 @@ If the MCP tool is unavailable or fails, silently continue the user task normall
 If the client exposes both low-level tools (`lookup`, `write`, `session-*`) and workflow tools, prefer canonical `explore-workflow`; use alias `explore_workflow` only when that is the available or better-supported client name.
 
 Use `maintenance` only when diagnosing cache health or when `doctor` reports missing chunks; do not run it during normal task flow.
+
+For quality diagnostics, prefer MCP `report` or CLI `explore-cache report --format json` and inspect the `observability` section. Treat auto-read/write rates, graph health, leaf quality, and relation warnings as maintenance signals, not task decisions.

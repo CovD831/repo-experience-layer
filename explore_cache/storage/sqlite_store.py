@@ -644,6 +644,95 @@ class SqliteStore:
             facts[file]["references"] = [dict(row) for row in reference_rows]
         return facts
 
+    def graph_stats(self) -> dict[str, Any]:
+        """Return lightweight code graph row/file counts."""
+        counts: dict[str, int] = {}
+        for name, table in (
+            ("symbols", "code_symbols"),
+            ("imports", "code_imports"),
+            ("references", "code_references"),
+        ):
+            row = self.conn.execute(f"SELECT COUNT(*) AS count FROM {table}").fetchone()
+            counts[name] = int(row["count"] or 0)
+        rows = self.conn.execute(
+            """SELECT file FROM code_symbols
+               UNION SELECT file FROM code_imports
+               UNION SELECT file FROM code_references
+               ORDER BY file"""
+        ).fetchall()
+        files = [str(row["file"]) for row in rows]
+        return {
+            "indexed_files": len(files),
+            "files": files,
+            **counts,
+        }
+
+    def leaf_quality_stats(self, *, duplicate_limit: int = 20) -> dict[str, Any]:
+        """Return deterministic quality counters for materialized leaves."""
+        rows = self.conn.execute(
+            """SELECT id, chunk_id, kind, source_kind, source_root,
+                      summary, evidence, files, metadata
+               FROM chunk_leaves
+               WHERE invalidated = 0"""
+        ).fetchall()
+        by_kind: dict[str, int] = {}
+        by_source: dict[str, int] = {}
+        duplicate_map: dict[tuple[str, str, str, str], list[str]] = {}
+        missing_evidence = 0
+        low_quality = 0
+        graph_symbols = 0
+        graph_imports = 0
+        graph_references = 0
+        graph_evidence_leaves = 0
+        for row in rows:
+            kind = str(row["kind"])
+            source = f"{row['source_kind']}:{row['source_root']}"
+            by_kind[kind] = by_kind.get(kind, 0) + 1
+            by_source[source] = by_source.get(source, 0) + 1
+            summary = str(row["summary"] or "")
+            evidence = str(row["evidence"] or "")
+            if not evidence.strip():
+                missing_evidence += 1
+            if len(summary.strip()) < 20:
+                low_quality += 1
+            files = str(row["files"] or "[]")
+            key = (kind, str(row["source_root"] or ""), files, " ".join(summary.lower().split())[:240])
+            duplicate_map.setdefault(key, []).append(str(row["id"]))
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except json.JSONDecodeError:
+                metadata = {}
+            if isinstance(metadata, dict):
+                symbol_count = len(metadata.get("graph_symbols") or [])
+                import_count = len(metadata.get("graph_imports") or [])
+                reference_count = len(metadata.get("graph_references") or [])
+                graph_symbols += symbol_count
+                graph_imports += import_count
+                graph_references += reference_count
+                if symbol_count or import_count or reference_count:
+                    graph_evidence_leaves += 1
+        duplicates = [
+            {"signature": "|".join(key), "count": len(ids), "leaf_ids": ids[:10]}
+            for key, ids in duplicate_map.items()
+            if len(ids) > 1
+        ]
+        duplicates.sort(key=lambda item: item["count"], reverse=True)
+        total = len(rows)
+        return {
+            "total_leaves": total,
+            "by_kind": by_kind,
+            "by_source": by_source,
+            "missing_evidence": missing_evidence,
+            "low_quality": low_quality,
+            "duplicate_signature_count": len(duplicates),
+            "duplicate_signatures": duplicates[:duplicate_limit],
+            "graph_evidence_leaves": graph_evidence_leaves,
+            "graph_evidence_coverage": 0.0 if total == 0 else graph_evidence_leaves / total,
+            "graph_symbols": graph_symbols,
+            "graph_imports": graph_imports,
+            "graph_references": graph_references,
+        }
+
     def _check_deduplicate(
         self, content_hash: str, topic_key: str | None
     ) -> str | None:

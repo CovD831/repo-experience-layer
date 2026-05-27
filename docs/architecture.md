@@ -61,7 +61,9 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 ## Viewer
 
-`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 status、chunks、sessions 和 relations，不作为默认后台服务，也不修改缓存数据。
+`report` / `stats` 共享同一套 observability payload。完整 report 汇总 auto-read 命中率、read_plan confidence、auto-write 决策与 graph-aware 写入统计、leaf quality、graph health、relations 和 session health；stats 只暴露紧凑摘要。MCP 同样提供 `stats` / `report`，方便 agent 在不打开 viewer 的情况下读取诊断结果。
+
+`explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability cards、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/quality`、`/api/graph`。Viewer 不作为默认后台服务，也不修改缓存数据。
 
 ## Codex Desktop lifecycle
 

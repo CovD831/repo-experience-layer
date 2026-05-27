@@ -366,6 +366,7 @@ class ExploreCache:
         session_id: str | None = None,
         inject_policy: str = "fresh_warm_only",
         workspace_mode: str = "default",
+        track_access: bool = True,
     ) -> str:
         if inject_policy not in self.INJECT_POLICIES:
             raise ValueError(f"invalid inject_policy: {inject_policy}")
@@ -408,9 +409,10 @@ class ExploreCache:
             trace["selected_suppressed"] = len(suppressed_selected)
             if suppressed_selected:
                 trace["suppressed_results"] = suppressed_selected
-            for _, chunk, _ in selected:
-                self._touch_chunk(index, chunk.id)
-            self._save_index(index)
+            if track_access:
+                for _, chunk, _ in selected:
+                    self._touch_chunk(index, chunk.id)
+                self._save_index(index)
             lookup_hit = {
                 "matched_chunks": len(selected),
                 "top_chunk_id": selected[0][1].id if selected else None,
@@ -1027,6 +1029,15 @@ class ExploreCache:
             "source_counts": source_counts,
             "hot_chunks": hot_chunks[:5],
         }
+        observability = self._observability_report(index=index)
+        payload["observability_summary"] = {
+            "auto_read_hit_rate": observability["auto_read"]["hit_rate"],
+            "auto_write_success_rate": observability["auto_write"]["success_rate"],
+            "leaf_graph_evidence_coverage": observability["leaf_quality"]["graph_evidence_coverage"],
+            "graph_stale_files": observability["graph_health"]["stale_files"],
+            "graph_missing_files": observability["graph_health"]["missing_files"],
+            "top_warnings": observability["top_warnings"],
+        }
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         lines = [
@@ -1040,6 +1051,7 @@ class ExploreCache:
             f"invalidated: {payload['invalidated']}",
             f"freshness: {json.dumps(freshness, ensure_ascii=False, sort_keys=True)}",
             f"source_counts: {json.dumps(source_counts, ensure_ascii=False, sort_keys=True)}",
+            f"observability_summary: {json.dumps(payload['observability_summary'], ensure_ascii=False, sort_keys=True)}",
             "hot_chunks:",
         ]
         for chunk in hot_chunks[:5]:
@@ -1122,6 +1134,11 @@ class ExploreCache:
             "deepseek": deepseek_report,
             "sessions": self._session_report(),
         }
+        payload["observability"] = self._observability_report(
+            index=index,
+            duplicate_groups=duplicate_groups,
+            relation_candidate_count=len(self.relations.scan_candidates(self, max_insert=50, apply=False)),
+        )
 
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -1138,6 +1155,7 @@ class ExploreCache:
             f"quality_counts: {json.dumps(payload['quality_counts'], ensure_ascii=False, sort_keys=True)}",
             f"duplicate_group_count: {payload['duplicate_group_count']}",
             f"estimated_saved_tokens_total: {payload['estimated_saved_tokens_total']}",
+            f"observability: {json.dumps(payload['observability']['summary'], ensure_ascii=False, sort_keys=True)}",
         ]
         if sample_report:
             lines.extend(
@@ -1173,6 +1191,294 @@ class ExploreCache:
             lines.append(f"dirty_chunks: {dirty_chunks}")
         lines.append(f"sessions: {json.dumps(payload['sessions'], ensure_ascii=False)}")
         return "\n".join(lines) + "\n"
+
+    def _observability_report(
+        self,
+        *,
+        index: IndexData | None = None,
+        duplicate_groups: list[list[str]] | None = None,
+        relation_candidate_count: int | None = None,
+    ) -> dict[str, Any]:
+        index = index or self._load_index()
+        sessions = self._load_all_sessions()
+        auto_read = self._observability_auto_read(sessions)
+        auto_write = self._observability_auto_write(sessions)
+        leaf_quality = self._observability_leaf_quality(index)
+        graph_health = self._observability_graph_health(index, sessions)
+        duplicate_groups = duplicate_groups if duplicate_groups is not None else self._observability_duplicate_groups(index)
+        relation_stats = self.conflict_stats()
+        if relation_candidate_count is None:
+            relation_candidate_count = len(self.relations.scan_candidates(self, max_insert=50, apply=False))
+        relations_quality = {
+            "duplicate_group_count": len(duplicate_groups),
+            "duplicate_groups": duplicate_groups[:10],
+            "candidate_count": relation_candidate_count,
+            "relation_stats": relation_stats,
+        }
+        session_health = self._observability_session_health(sessions)
+        top_warnings = self._observability_warnings(
+            auto_read=auto_read,
+            auto_write=auto_write,
+            leaf_quality=leaf_quality,
+            graph_health=graph_health,
+            relations_quality=relations_quality,
+            session_health=session_health,
+        )
+        return {
+            "summary": {
+                "auto_read_hit_rate": auto_read["hit_rate"],
+                "auto_write_success_rate": auto_write["success_rate"],
+                "leaf_graph_evidence_coverage": leaf_quality["graph_evidence_coverage"],
+                "graph_stale_files": graph_health["stale_files"],
+                "graph_missing_files": graph_health["missing_files"],
+                "warnings": len(top_warnings),
+            },
+            "auto_read": auto_read,
+            "auto_write": auto_write,
+            "leaf_quality": leaf_quality,
+            "graph_health": graph_health,
+            "relations_quality": relations_quality,
+            "session_health": session_health,
+            "top_warnings": top_warnings,
+        }
+
+    def _load_all_sessions(self) -> list[SessionRecord]:
+        sessions: list[SessionRecord] = []
+        for session_path in self.sessions_dir.glob("*.json"):
+            try:
+                sessions.append(SessionRecord.from_dict(load_json(session_path)))
+            except Exception:
+                continue
+        return sessions
+
+    def _observability_auto_read(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        lookup_count = 0
+        lookup_hits = 0
+        suppressed_results = 0
+        estimated_saved_tokens = 0.0
+        read_plan_count = 0
+        cache_confidence: dict[str, int] = {}
+        memory_confidence: dict[str, int] = {}
+        graph_confidence: dict[str, int] = {}
+        next_actions: dict[str, int] = {}
+        for session in sessions:
+            for event in session.events:
+                payload = event.get("payload") or {}
+                if event.get("type") == "lookup" and isinstance(payload, dict):
+                    lookup_count += 1
+                    result_count = int(payload.get("result_count", 0) or 0)
+                    if result_count > 0:
+                        lookup_hits += 1
+                    suppressed_results += int(payload.get("suppressed_results", 0) or 0)
+                    estimated_saved_tokens += float(payload.get("estimated_saved_tokens", 0.0) or 0.0)
+                if event.get("type") == "read_plan" and isinstance(payload, dict):
+                    read_plan_count += 1
+                    for key, target in (
+                        ("cache_confidence", cache_confidence),
+                        ("memory_confidence", memory_confidence),
+                        ("graph_confidence", graph_confidence),
+                        ("next_action", next_actions),
+                    ):
+                        value = str(payload.get(key) or "unknown")
+                        target[value] = target.get(value, 0) + 1
+        return {
+            "lookup_count": lookup_count,
+            "lookup_hits": lookup_hits,
+            "hit_rate": 0.0 if lookup_count == 0 else lookup_hits / lookup_count,
+            "suppressed_results": suppressed_results,
+            "estimated_saved_tokens": estimated_saved_tokens,
+            "read_plan_count": read_plan_count,
+            "cache_confidence": cache_confidence,
+            "memory_confidence": memory_confidence,
+            "graph_confidence": graph_confidence,
+            "next_actions": next_actions,
+        }
+
+    def _observability_auto_write(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        decisions: dict[str, int] = {}
+        skip_reasons: dict[str, int] = {}
+        graph_stats = {
+            "graph_files_indexed": 0,
+            "graph_symbols_attached": 0,
+            "graph_imports_attached": 0,
+            "graph_references_attached": 0,
+        }
+        for session in sessions:
+            write_result = session.write_result or {}
+            if not isinstance(write_result, dict):
+                continue
+            decision = str(write_result.get("decision") or "none")
+            decisions[decision] = decisions.get(decision, 0) + 1
+            if decision == "skipped":
+                reason = str(write_result.get("reason") or "unknown")
+                skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+            for key in graph_stats:
+                graph_stats[key] += int(write_result.get(key, 0) or 0)
+        attempts = sum(decisions.values())
+        success = decisions.get("written", 0) + decisions.get("updated", 0)
+        return {
+            "attempts": attempts,
+            "decisions": decisions,
+            "success_rate": 0.0 if attempts == 0 else success / attempts,
+            "skip_reasons": skip_reasons,
+            **graph_stats,
+        }
+
+    def _observability_leaf_quality(self, index: IndexData) -> dict[str, Any]:
+        if self.sqlite:
+            try:
+                return self.sqlite.leaf_quality_stats()
+            except Exception:
+                pass
+        leaves = [leaf for chunk in index.chunks.values() for leaf in chunk.leaves]
+        by_kind: dict[str, int] = {}
+        missing_evidence = 0
+        low_quality = 0
+        graph_evidence_leaves = 0
+        for leaf in leaves:
+            by_kind[leaf.kind] = by_kind.get(leaf.kind, 0) + 1
+            if not leaf.evidence.strip():
+                missing_evidence += 1
+            if len(leaf.summary.strip()) < 20:
+                low_quality += 1
+            if leaf.metadata.get("graph_symbols") or leaf.metadata.get("graph_imports") or leaf.metadata.get("graph_references"):
+                graph_evidence_leaves += 1
+        total = len(leaves)
+        return {
+            "total_leaves": total,
+            "by_kind": by_kind,
+            "by_source": {},
+            "missing_evidence": missing_evidence,
+            "low_quality": low_quality,
+            "duplicate_signature_count": 0,
+            "duplicate_signatures": [],
+            "graph_evidence_leaves": graph_evidence_leaves,
+            "graph_evidence_coverage": 0.0 if total == 0 else graph_evidence_leaves / total,
+            "graph_symbols": 0,
+            "graph_imports": 0,
+            "graph_references": 0,
+        }
+
+    def _observability_graph_health(self, index: IndexData, sessions: list[SessionRecord]) -> dict[str, Any]:
+        graph_stats = self.sqlite.graph_stats() if self.sqlite else {"indexed_files": 0, "files": [], "symbols": 0, "imports": 0, "references": 0}
+        known_files = self._known_python_files(index, sessions)
+        missing: list[str] = []
+        stale: list[str] = []
+        fresh = 0
+        for file in known_files:
+            stored_hash = self.sqlite.graph_file_hash(file) if self.sqlite else None
+            if not stored_hash:
+                missing.append(file)
+                continue
+            current_hash = self._current_file_hash(file)
+            if current_hash and current_hash != stored_hash:
+                stale.append(file)
+            else:
+                fresh += 1
+        indexed_files = set(graph_stats.get("files", []))
+        orphan_files = sorted(indexed_files - set(known_files))
+        return {
+            **graph_stats,
+            "known_python_files": len(known_files),
+            "fresh_known_files": fresh,
+            "stale_files": len(stale),
+            "stale_file_paths": stale[:20],
+            "missing_files": len(missing),
+            "missing_file_paths": missing[:20],
+            "orphan_graph_files": len(orphan_files),
+            "orphan_graph_file_paths": orphan_files[:20],
+        }
+
+    def _known_python_files(self, index: IndexData, sessions: list[SessionRecord]) -> list[str]:
+        files: set[str] = set()
+        for chunk in index.chunks.values():
+            files.update(chunk.files)
+        for session in sessions:
+            files.update(session.files)
+        return sorted(
+            file
+            for file in files
+            if should_index_python_path(file) and (self.project_root / file).is_file()
+        )
+
+    def _current_file_hash(self, file: str) -> str | None:
+        try:
+            text = (self.project_root / file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+    def _observability_duplicate_groups(self, index: IndexData) -> list[list[str]]:
+        duplicates: dict[str, list[str]] = {}
+        for chunk in index.chunks.values():
+            duplicates.setdefault(self._signature(chunk.files), []).append(chunk.id)
+        return [sorted(ids) for ids in duplicates.values() if len(ids) > 1]
+
+    def _observability_session_health(self, sessions: list[SessionRecord]) -> dict[str, Any]:
+        active = 0
+        ended = 0
+        stale_active = 0
+        workflow_like = 0
+        written = 0
+        now = datetime.now(timezone.utc)
+        for session in sessions:
+            if session.status == "active":
+                active += 1
+                ts = self._parse_time(session.updated_at or session.created_at)
+                if ts and (now - ts).total_seconds() > 86400:
+                    stale_active += 1
+            elif session.status == "ended":
+                ended += 1
+            if session.source in {"auto", "mcp", "event-derived"} and (session.events or session.files):
+                workflow_like += 1
+            if isinstance(session.write_result, dict) and session.write_result.get("decision") in {"written", "updated"}:
+                written += 1
+        total = len(sessions)
+        return {
+            "total": total,
+            "active": active,
+            "ended": ended,
+            "stale_active": stale_active,
+            "workflow_adoption_rate": 0.0 if total == 0 else workflow_like / total,
+            "wrap_up_rate": 0.0 if total == 0 else ended / total,
+            "write_rate": 0.0 if ended == 0 else written / ended,
+        }
+
+    def _parse_time(self, value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    def _observability_warnings(
+        self,
+        *,
+        auto_read: dict[str, Any],
+        auto_write: dict[str, Any],
+        leaf_quality: dict[str, Any],
+        graph_health: dict[str, Any],
+        relations_quality: dict[str, Any],
+        session_health: dict[str, Any],
+    ) -> list[str]:
+        warnings: list[str] = []
+        if auto_read["lookup_count"] and auto_read["hit_rate"] < 0.25:
+            warnings.append("auto_read_hit_rate_low")
+        if auto_write["attempts"] and auto_write["success_rate"] < 0.25:
+            warnings.append("auto_write_success_rate_low")
+        if leaf_quality["duplicate_signature_count"] > 0:
+            warnings.append("duplicate_leaf_signatures")
+        if graph_health["stale_files"] > 0:
+            warnings.append("stale_graph_files")
+        if graph_health["missing_files"] > 0:
+            warnings.append("missing_graph_files")
+        if relations_quality["candidate_count"] > 0:
+            warnings.append("relation_candidates_pending")
+        if session_health["stale_active"] > 0:
+            warnings.append("stale_active_sessions")
+        return warnings[:10]
 
     def invalidate(
         self,
@@ -1331,12 +1637,15 @@ class ExploreCache:
                 summary=session.summary,
                 no_cache=no_cache,
             )
+        read_plan = self._build_read_plan(lookup_payload, query=lookup_query or task or "", lifecycle_phase=phase)
+        if phase == "task_start" and read_plan:
+            self.record_session_event(session.session_id, "read_plan", self._read_plan_telemetry_payload(read_plan))
         summary_payload = self._build_session_summary(self._load_session(session.session_id))
         payload = {
             "session_id": session.session_id,
             "thread_binding": binding_info,
             "lookup_hit": lookup_payload.get("lookup_hit") if lookup_payload else None,
-            "read_plan": self._build_read_plan(lookup_payload, query=lookup_query or task or "", lifecycle_phase=phase),
+            "read_plan": read_plan,
             "write_decision": write_result or session.write_result or None,
             "summary_payload": summary_payload,
             "feedback_level": feedback_level,
@@ -1346,6 +1655,19 @@ class ExploreCache:
         if response_mode == "debug":
             payload["lookup_payload"] = lookup_payload
         return self._workflow_response(payload, response_mode)
+
+    def _read_plan_telemetry_payload(self, read_plan: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "cache_confidence": read_plan.get("cache_confidence"),
+            "memory_confidence": read_plan.get("memory_confidence"),
+            "graph_confidence": read_plan.get("graph_confidence"),
+            "next_action": read_plan.get("next_action"),
+            "recommended_leaf_hits": len(read_plan.get("recommended_leaf_hits") or []),
+            "recommended_symbols": len(read_plan.get("recommended_symbols") or []),
+            "impact_files": len(read_plan.get("impact_files") or []),
+            "read_files_if_needed": len(read_plan.get("read_files_if_needed") or []),
+            "expand_next": len(read_plan.get("expand_next") or []),
+        }
 
     def _workflow_should_lookup(self, *, lookup_mode: str, lifecycle_phase: str, has_query: bool) -> bool:
         if not has_query or lookup_mode == "never":
@@ -2817,7 +3139,7 @@ class ExploreCache:
         return path.read_text(encoding="utf-8", errors="replace")
 
     def _lookup_preview(self, query: str, max_chunks: int = 1) -> str:
-        return self.lookup(query, max_chunks=max_chunks, output_format="markdown", detail_level=2)
+        return self.lookup(query, max_chunks=max_chunks, output_format="markdown", detail_level=2, track_access=False)
 
     def _rank_chunks(self, index: IndexData, query: str) -> list[tuple[float, ChunkRecord, str]]:
         candidates = []

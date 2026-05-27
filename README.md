@@ -47,7 +47,8 @@ explore-cache write --project /path/to/repo \
 - **渐进式检索**：`search -> timeline -> get-chunks` 先看紧凑索引，再按 ID 拉取详情。
 - **冲突检测**：扫描并裁决相互冲突、重复或相关的缓存块。
 - **Git sync**：通过压缩 JSONL + manifest 在机器间导出、导入缓存。
-- **只读 Viewer**：手动启动本地 viewer 查看 status、chunks、sessions、relations。
+- **可观测性报告**：`report` / `stats` 汇总 auto-read、auto-write、leaf quality、graph health、relations 和 session health。
+- **只读 Viewer**：手动启动本地 viewer 查看 observability cards、status、chunks、sessions、relations。
 - **文档 freshness**：`explore-cache docs check` 检查 agent 入口、manifest 和关键安装文档是否同步。
 
 ## Agent 集成
@@ -119,7 +120,7 @@ explore-cache sync import --project . --source-dir /path/to/remote/sync
 | `session-summary` / `session-show` | 查看会话摘要或原始记录 |
 | `observe_and_maybe_write` | 观察事件并按统一决策门判断是否写入 |
 | `explore-workflow` / `explore_workflow` | 高层工作流入口 |
-| `status` / `maintenance` / `stats` | 查看缓存健康度和使用情况 |
+| `status` / `maintenance` / `stats` / `report` | 查看缓存健康度、可观测性和质量报告 |
 | `conflicts` | 扫描、列出、裁决冲突关系 |
 | `sync` | 导出、导入、检查同步状态 |
 

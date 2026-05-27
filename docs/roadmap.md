@@ -36,9 +36,16 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code 
 
 ### Big Update 4：Observability and Quality
 
-- viewer 展示 graph、leaves、sessions 和 relations。
-- doctor/report 展示自动读命中率、图谱 freshness、leaf 质量和重复/冲突。
+- [x] report/stats 增加 observability：auto-read、auto-write、leaf quality、graph health、relations、session health。
+- [x] task_start 记录轻量 read_plan telemetry，用于命中率和 next_action 统计。
+- [x] MCP 补齐 stats/report 工具，Viewer 增加 report/quality/graph API 和只读 cards。
+- [x] 图谱 freshness、leaf duplicate/evidence 覆盖只诊断，不自动修复。
 - 验收：维护者能判断自动读写是否真的减少重复读代码。
+
+### Big Update 5：Quality Actions / Repair Suggestions
+
+- 基于 Big Update 4 的诊断结果，提供人工确认的 stale refresh、duplicate review、relation suggestion 和 leaf cleanup 操作。
+- 验收：系统能给出可执行维护建议，但仍不自动删除或裁决重要记忆。
 
 ## 默认策略
 
