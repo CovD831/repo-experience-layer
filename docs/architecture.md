@@ -70,13 +70,15 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 ## Codex Desktop lifecycle
 
-Codex Desktop 路径通过 Skill、MCP 和可选 heartbeat 接近无感：
+Codex Desktop 路径通过 Skill、MCP、doctor 诊断和可选 heartbeat 接近无感：
 
 - task start：创建或复用 thread-scoped session。
 - observe：积累事件、文件和摘要。
 - wrap up：用 `auto_end=true` 静默判断是否写入。
 
 MCP server 负责 `thread_index.json` 的绑定、复用、失效恢复和静默收尾。Agent 不需要手工维护 thread index。
+
+`doctor --agent codex` 同时检查静态安装和真实 runtime：全局 MCP 配置、stdio handshake、项目 Skill、repo plugin、marketplace、heartbeat template、approval friction、workflow adoption 和 wrap-up rate。它返回机器可读 `diagnostics` 与 `actions`，text 输出也会展示 Action plan，用于解释“为什么没有自动用起来”。
 
 ## Sync 和冲突
 

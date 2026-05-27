@@ -72,6 +72,16 @@ Users should not need to maintain `thread_index` manually. Desktop only passes `
 
 `explore-cache doctor --agent codex --project .` checks both static setup and runtime readiness: global Codex config, project Skill, repo plugin, approval friction, `explore-cache-mcp` availability, and a direct stdio handshake when the command is on PATH.
 
+Doctor also explains adoption gaps. In JSON it returns `diagnostics` and `actions`; in text it shows `Diagnostics` and `Action plan`. Use these fields to answer:
+
+- Is runtime available but not persisted in `~/.codex/config.toml`?
+- Is the project Skill missing, so Codex has no behavior guide?
+- Is the repo plugin present but not discoverable through marketplace metadata?
+- Is heartbeat/wrap-up missing, leaving active sessions behind?
+- Is approval friction making passive `explore-workflow` calls too easy to skip?
+
+After install, verify the Desktop path with one `explore-workflow` task_start call and one same-thread `wrap_up` call with `auto_end=true` and `response_mode=silent`.
+
 `explore-cache maintenance --project .` reports cache freshness health. Run `explore-cache maintenance --project . --apply` to remove missing chunk records from the index; dirty chunks are reported but not automatically invalidated.
 
 ## Codex CLI

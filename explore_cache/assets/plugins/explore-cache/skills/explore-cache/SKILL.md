@@ -39,6 +39,17 @@ When project documentation is needed, read `llms.txt` first. Use `docs/agent-usa
 
 4. **Skip wrap-up** for tiny tasks where no reusable understanding was formed, such as typo fixes, formatting-only edits, or tasks with fewer than two meaningful files read.
 
+## Codex Desktop no-touch path
+
+For Codex Desktop, the preferred adoption path is:
+
+1. Install the full bundle with `explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template`.
+2. Verify setup with `explore-cache doctor --agent codex --project .`.
+3. On task start, call `explore-workflow` with `lifecycle_phase=task_start`, `lookup_mode=auto`, and `response_mode=minimal`.
+4. On quiet thread follow-up or wrap-up, call `explore-workflow` with `lifecycle_phase=wrap_up`, `auto_end=true`, `lookup_mode=auto`, and `response_mode=silent` or `attention`.
+
+If `doctor` reports low workflow adoption, missing wrap-up, or approval friction, treat its `Action plan` as setup guidance. Do not manually edit `thread_index.json`; the MCP server owns same-thread binding, stale binding recovery, and silent no-op heartbeat behavior.
+
 ## What to cache
 
 Cache only information useful to a future coding agent:

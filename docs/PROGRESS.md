@@ -39,7 +39,10 @@
   - [x] JS/TS parser 补齐 default export、React component、object method、type/interface、re-export 和 hook call 相关事实
   - [x] Python graph 标记 method、test function 和 decorator 元信息
   - [x] read_plan graph query 优先符号词并过滤常见路径噪音，降低宽泛 query 的无关推荐
-- [ ] Big Update 8: Codex Desktop No-Touch Adoption
+- [x] Big Update 8: Codex Desktop No-Touch Adoption
+  - [x] doctor 输出 diagnostics/action plan，解释 runtime、approval、Skill/plugin/marketplace/heartbeat、workflow adoption 和 wrap-up 缺口
+  - [x] install-codex 完整 bundle 可生成全局 MCP、项目 Skill、repo plugin、marketplace 和 heartbeat template，并被 doctor 识别
+  - [x] MCP smoke 验证 Desktop task_start 与 silent wrap_up 可在同一 thread 上闭环
 - [ ] Big Update 9: Effectiveness Metrics & Evaluation
 - [ ] Big Update 10: Cache Quality Governance
 - [ ] Big Update 11: Cross-Repo / Reference Context

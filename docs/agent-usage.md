@@ -61,11 +61,14 @@ Agent 正常工作即可；手动 `write` 只作为高质量覆盖或 hook 不�
 
 Codex Desktop 推荐使用 MCP + Skill + 可选 plugin / heartbeat。
 
+- 推荐安装：`explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template`。
+- 推荐诊断：`explore-cache doctor --agent codex --project .`，优先查看 `Diagnostics` 和 `Action plan`。
 - 任务开始：调用 `explore-workflow`，带 `lifecycle_phase=task_start`。
 - 工作中：记录 meaningful files 和关键事件。
 - 收尾或 heartbeat：调用 `explore-workflow`，带 `auto_end=true`、`lifecycle_phase=wrap_up`、`response_mode=silent`。如果希望无事不打扰，可改用 `response_mode=attention`。
 
 Desktop 不需要手工维护 `thread_index.json`。线程绑定、session 复用、失效恢复和静默收尾由 MCP server 处理。
+如果 doctor 报告 workflow adoption 低、wrap-up 缺失或 approval friction，先按 Action plan 修复 Skill/MCP/heartbeat/approval，再用一次 task_start + wrap_up smoke 验证。
 
 ## Codex CLI
 

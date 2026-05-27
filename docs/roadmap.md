@@ -69,9 +69,9 @@ Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到
 
 ### Big Update 8：Codex Desktop No-Touch Adoption
 
-- 强化 `doctor --agent codex`，解释 workflow adoption 低、wrap-up 缺失和 approval friction 的具体原因。
-- 补齐 project Skill / plugin / heartbeat / marketplace 的安装与诊断闭环。
-- 明确 Desktop 优先路径，CLI 作为降级路径。
+- [x] 强化 `doctor --agent codex`，用 diagnostics/action plan 解释 workflow adoption 低、wrap-up 缺失和 approval friction 的具体原因。
+- [x] 补齐 project Skill / plugin / heartbeat / marketplace 的安装与诊断闭环，并提供完整 `install-codex` bundle 路径。
+- [x] 明确 Desktop 优先路径，CLI 作为降级路径；MCP smoke 覆盖 task_start 和 silent wrap_up。
 - 验收：doctor 能给出“为什么没自动用起来”的可执行诊断，安装后 task_start/wrap_up 路径可验证。
 
 ### Big Update 9：Effectiveness Metrics & Evaluation

@@ -960,6 +960,117 @@ def _codex_config_has_explore_cache(config_text: str) -> bool:
     return "mcp_servers" in config_text and "explore-cache" in config_text and "explore-cache-mcp" in config_text
 
 
+def _doctor_diagnostic(area: str, status: str, reason: str, detail: str, action_id: str | None = None) -> dict[str, Any]:
+    payload = {
+        "area": area,
+        "status": status,
+        "reason": reason,
+        "detail": detail,
+    }
+    if action_id:
+        payload["action_id"] = action_id
+    return payload
+
+
+def _doctor_action(action_id: str, priority: str, title: str, command: str | None, reason: str) -> dict[str, Any]:
+    payload = {
+        "id": action_id,
+        "priority": priority,
+        "title": title,
+        "reason": reason,
+    }
+    if command:
+        payload["command"] = command
+    return payload
+
+
+def _codex_doctor_diagnostics(
+    *,
+    has_mcp: bool,
+    runtime_checks: dict[str, Any],
+    runtime_ready: bool,
+    approval_warning: bool,
+    skill_path: Path,
+    plugin_manifest: Path,
+    marketplace_path: Path,
+    heartbeat_path: Path,
+    total_sessions: int,
+    active_sessions: int,
+    ended_sessions: int,
+    workflow_like_sessions: int,
+    wrap_up_rate: float,
+    workflow_adoption_rate: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    diagnostics: list[dict[str, Any]] = []
+    actions: list[dict[str, Any]] = []
+
+    if has_mcp and runtime_ready:
+        diagnostics.append(_doctor_diagnostic("runtime", "ok", "mcp_ready", "Global Codex config and stdio MCP handshake both look ready."))
+    elif runtime_ready:
+        diagnostics.append(_doctor_diagnostic("runtime", "warning", "runtime_without_persistent_config", "The MCP command works now, but global Codex config does not persist the explore-cache server.", "install_global_mcp"))
+        actions.append(_doctor_action("install_global_mcp", "high", "Install persistent Codex MCP config", "explore-cache config --agent codex --global", "Codex may lose explore-cache after restart without ~/.codex/config.toml."))
+    else:
+        reason = runtime_checks.get("stdio_handshake", {}).get("reason") or runtime_checks.get("command_path", {}).get("status") or "runtime_not_ready"
+        diagnostics.append(_doctor_diagnostic("runtime", "missing", str(reason), "Codex cannot reliably call explore-cache until the MCP command and stdio handshake work.", "install_global_mcp"))
+        actions.append(_doctor_action("install_global_mcp", "high", "Install or repair Codex MCP config", "explore-cache config --agent codex --global", "This writes the global MCP server entry used by Codex CLI/Desktop."))
+
+    if approval_warning:
+        diagnostics.append(_doctor_diagnostic("approval", "warning", "workflow_requires_approval", "Config mentions approval for explore-workflow or broad approval mode, which can make passive cache calls easy to skip.", "relax_workflow_approval"))
+        actions.append(_doctor_action("relax_workflow_approval", "medium", "Reduce approval friction for trusted explore-cache calls", None, "No-touch adoption depends on task_start and wrap_up being cheap enough to call routinely."))
+    else:
+        diagnostics.append(_doctor_diagnostic("approval", "ok", "no_known_approval_friction", "No explicit explore-workflow approval friction was found in global or project Codex config."))
+
+    if skill_path.exists():
+        diagnostics.append(_doctor_diagnostic("skill", "ok", "project_skill_present", "The project Skill exists and can teach Codex when to call explore-workflow."))
+    else:
+        diagnostics.append(_doctor_diagnostic("skill", "missing", "project_skill_missing", "Codex has no repo-local Skill guidance for task_start and wrap_up behavior.", "install_project_skill"))
+        actions.append(_doctor_action("install_project_skill", "high", "Install project Codex Skill", "explore-cache install-codex --project .", "The Skill is the main behavior layer for consistent workflow calls."))
+
+    if plugin_manifest.exists() and marketplace_path.exists():
+        diagnostics.append(_doctor_diagnostic("plugin", "ok", "plugin_discoverable", "Repo-local plugin and marketplace entry are present."))
+    elif plugin_manifest.exists():
+        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_without_marketplace", "The plugin exists but marketplace discovery is not configured.", "install_marketplace"))
+        actions.append(_doctor_action("install_marketplace", "low", "Add repo-local marketplace entry", "explore-cache install-codex --project . --marketplace", "Marketplace metadata makes the local plugin easier to discover in Codex."))
+    else:
+        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_missing", "The optional repo-local Codex plugin bundle is missing.", "install_plugin"))
+        actions.append(_doctor_action("install_plugin", "low", "Generate repo-local Codex plugin", "explore-cache install-codex --project . --plugin --marketplace", "The plugin packages the Skill and MCP template for Codex discovery."))
+
+    if heartbeat_path.exists():
+        diagnostics.append(_doctor_diagnostic("heartbeat", "ok", "heartbeat_template_present", "The project has a heartbeat template for silent Desktop wrap-up."))
+    else:
+        diagnostics.append(_doctor_diagnostic("heartbeat", "warning", "heartbeat_template_missing", "No heartbeat template was found, so Desktop wrap-up still depends on agent discipline.", "install_heartbeat_template"))
+        actions.append(_doctor_action("install_heartbeat_template", "medium", "Generate Desktop heartbeat template", "explore-cache install-codex --project . --heartbeat-template", "The template gives Codex Desktop a low-noise wrap-up path."))
+
+    if total_sessions == 0:
+        diagnostics.append(_doctor_diagnostic("workflow_adoption", "warning", "no_sessions_seen", "No explore-cache sessions exist yet, so doctor cannot measure task_start/wrap_up adoption.", "verify_workflow_smoke"))
+        actions.append(_doctor_action("verify_workflow_smoke", "medium", "Verify task_start and wrap_up workflow", None, "Run a real task_start and silent auto_end wrap_up through the MCP tool after installation."))
+    elif workflow_adoption_rate < 0.5:
+        diagnostics.append(_doctor_diagnostic("workflow_adoption", "warning", "workflow_adoption_low", f"Only {workflow_like_sessions}/{total_sessions} sessions look workflow-driven.", "verify_workflow_smoke"))
+        actions.append(_doctor_action("verify_workflow_smoke", "medium", "Verify task_start and wrap_up workflow", None, "Low workflow adoption usually means the Skill is missing, ignored, or too costly due to approval prompts."))
+    else:
+        diagnostics.append(_doctor_diagnostic("workflow_adoption", "ok", "workflow_adoption_observed", f"{workflow_like_sessions}/{total_sessions} sessions look workflow-driven."))
+
+    if total_sessions and wrap_up_rate <= 0.5:
+        diagnostics.append(_doctor_diagnostic("wrap_up", "warning", "wrap_up_missing_or_inconsistent", f"{active_sessions} active sessions remain and only {ended_sessions}/{total_sessions} sessions are ended.", "install_heartbeat_template"))
+    elif total_sessions:
+        diagnostics.append(_doctor_diagnostic("wrap_up", "ok", "wrap_up_observed", f"{ended_sessions}/{total_sessions} sessions are ended."))
+
+    install_ids = {"install_global_mcp", "install_project_skill", "install_plugin", "install_marketplace", "install_heartbeat_template"}
+    if any(action["id"] in install_ids for action in actions):
+        actions.insert(
+            0,
+            _doctor_action(
+                "install_codex_full",
+                "high",
+                "Install the full Codex Desktop adoption bundle",
+                "explore-cache install-codex --project . --global --plugin --marketplace --heartbeat-template",
+                "This installs the persistent MCP entry, project Skill, repo plugin, marketplace entry, and heartbeat template in one pass.",
+            ),
+        )
+
+    return diagnostics, actions
+
+
 def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     """Inspect Codex explore-cache integration and adoption signals."""
     project_path = Path(project_dir).resolve()
@@ -1020,6 +1131,22 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     write_rate = round(written_sessions / ended_sessions, 3) if ended_sessions else 0.0
     workflow_adoption_rate = round(workflow_like_sessions / total_sessions, 3) if total_sessions else 0.0
     runtime_ready = runtime_checks["command_path"]["status"] == "ok" and runtime_checks["stdio_handshake"]["status"] == "ok"
+    diagnostics, actions = _codex_doctor_diagnostics(
+        has_mcp=has_mcp,
+        runtime_checks=runtime_checks,
+        runtime_ready=runtime_ready,
+        approval_warning=approval_warning,
+        skill_path=skill_path,
+        plugin_manifest=plugin_manifest,
+        marketplace_path=marketplace_path,
+        heartbeat_path=heartbeat_path,
+        total_sessions=total_sessions,
+        active_sessions=active_sessions,
+        ended_sessions=ended_sessions,
+        workflow_like_sessions=workflow_like_sessions,
+        wrap_up_rate=wrap_up_rate,
+        workflow_adoption_rate=workflow_adoption_rate,
+    )
     integration_score = 0
     integration_score += 25 if has_mcp else 0
     integration_score += 10 if runtime_checks["command_path"]["status"] == "ok" else 0
@@ -1046,11 +1173,18 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     if approval_warning:
         recommendations.append("Remove or relax approval friction for explore-workflow if your Codex client supports trusted MCP calls.")
     if not skill_path.exists():
-        recommendations.append("Run `explore-cache config --agent codex --project .` to generate the Codex Skill guide.")
+        recommendations.append("Run `explore-cache install-codex --project .` to generate the Codex Skill guide.")
     if not plugin_manifest.exists():
-        recommendations.append("Optionally run `explore-cache config --agent codex-plugin --project .` to create a repo-local plugin bundle.")
+        recommendations.append("Optionally run `explore-cache install-codex --project . --plugin --marketplace` to create a repo-local plugin bundle and marketplace entry.")
     if total_sessions and ended_sessions < max(1, total_sessions // 3):
         recommendations.append("Many sessions are not wrapped up; prefer Skill/heartbeat guidance to call explore-workflow with auto_end=true.")
+    for action in actions:
+        title = action.get("title")
+        command = action.get("command")
+        if title and command:
+            recommendations.append(f"{title}: `{command}`")
+        elif title:
+            recommendations.append(str(title))
     if not recommendations:
         recommendations.append("Codex integration looks ready; monitor explore-workflow calls and cache hit/write rates over time.")
 
@@ -1089,6 +1223,8 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "written_sessions": written_sessions,
             "skipped_sessions": skipped_sessions,
         },
+        "diagnostics": diagnostics,
+        "actions": actions,
         "recommendations": recommendations,
     }
 
@@ -1195,6 +1331,25 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
     lines.extend(["", "Signals:"])
     for key, value in payload["signals"].items():
         lines.append(f"- {key}: {value}")
+    lines.extend(["", "Diagnostics:"])
+    for item in payload.get("diagnostics", []):
+        line = f"- {item.get('area')}: {item.get('status')} ({item.get('reason')})"
+        if item.get("action_id"):
+            line += f" -> {item.get('action_id')}"
+        lines.append(line)
+        if item.get("detail"):
+            lines.append(f"  {item['detail']}")
+    lines.extend(["", "Action plan:"])
+    actions = payload.get("actions", [])
+    if actions:
+        for item in actions:
+            lines.append(f"- [{item.get('priority')}] {item.get('id')}: {item.get('title')}")
+            if item.get("command"):
+                lines.append(f"  command: {item['command']}")
+            if item.get("reason"):
+                lines.append(f"  reason: {item['reason']}")
+    else:
+        lines.append("- No immediate setup actions.")
     lines.extend(["", "Top recommendations:"])
     for item in payload["recommendations"][:4]:
         lines.append(f"- {item}")

@@ -1039,6 +1039,72 @@ class ExploreCacheTests(unittest.TestCase):
             )
             self.assertIn("content", summary["result"])
 
+    def test_mcp_explore_workflow_desktop_task_start_and_wrap_up_smoke(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "app.py").write_text("def app_entry():\n    return True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            from explore_cache.mcp_server import ExploreCacheMCPServer
+
+            server = ExploreCacheMCPServer(str(root))
+            server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
+            start = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 1,
+                    "params": {
+                        "name": "explore-workflow",
+                        "arguments": {
+                            "task": "inspect app entry",
+                            "query": "app_entry",
+                            "thread_id": "desktop-thread",
+                            "lifecycle_phase": "task_start",
+                            "lookup_mode": "auto",
+                            "response_mode": "minimal",
+                        },
+                    },
+                }
+            )
+            start_payload = json.loads(start["result"]["content"][0]["text"])
+            self.assertEqual(start_payload["status"], "active")
+            self.assertEqual(start_payload["thread_binding"]["state"], "created")
+            self.assertIn("read_plan", start_payload)
+
+            wrap = server._handle(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 2,
+                    "params": {
+                        "name": "explore-workflow",
+                        "arguments": {
+                            "thread_id": "desktop-thread",
+                            "lifecycle_phase": "wrap_up",
+                            "auto_end": True,
+                            "no_cache": True,
+                            "lookup_mode": "auto",
+                            "response_mode": "silent",
+                        },
+                    },
+                }
+            )
+            wrap_payload = json.loads(wrap["result"]["content"][0]["text"])
+            self.assertEqual(wrap_payload["status"], "ended")
+            self.assertEqual(wrap_payload["response_mode"], "silent")
+            self.assertEqual(wrap_payload["session_id"], start_payload["session_id"])
+
+            payload = doctor_codex(str(root))
+            self.assertEqual(payload["signals"]["sessions"], 1)
+            self.assertEqual(payload["signals"]["ended_sessions"], 1)
+            self.assertEqual(payload["signals"]["workflow_like_sessions"], 1)
+
     def test_mcp_server_resources_and_prompts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2250,6 +2316,41 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("auto_end=true", heartbeat_text)
             self.assertIn("Heartbeat Template", output)
 
+    def test_install_codex_full_bundle_satisfies_doctor_asset_checks(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            runtime_checks = {
+                "command_path": {"status": "ok", "command": "explore-cache-mcp", "path": "/bin/explore-cache-mcp"},
+                "stdio_handshake": {"status": "ok", "command": "explore-cache-mcp --project <project>", "tool_count": 12},
+            }
+            with patch("pathlib.Path.home", return_value=home):
+                output = install_codex(
+                    str(project),
+                    global_mode=True,
+                    plugin=True,
+                    marketplace=True,
+                    heartbeat_template=True,
+                )
+            self.assertIn("Project Skill:", output)
+            self.assertIn("Repo Plugin:", output)
+            self.assertIn("Marketplace:", output)
+            self.assertIn("Heartbeat Template:", output)
+
+            with patch("pathlib.Path.home", return_value=home), patch("explore_cache.config._codex_runtime_checks", return_value=runtime_checks):
+                payload = doctor_codex(str(project))
+
+            self.assertEqual(payload["checks"]["mcp_server"]["status"], "ok")
+            self.assertEqual(payload["checks"]["project_skill"]["status"], "ok")
+            self.assertEqual(payload["checks"]["repo_plugin"]["status"], "ok")
+            self.assertEqual(payload["checks"]["marketplace"]["status"], "ok")
+            self.assertEqual(payload["checks"]["heartbeat_template"]["status"], "ok")
+            action_ids = {item["id"] for item in payload["actions"]}
+            self.assertNotIn("install_project_skill", action_ids)
+            self.assertNotIn("install_plugin", action_ids)
+            self.assertNotIn("install_marketplace", action_ids)
+            self.assertNotIn("install_heartbeat_template", action_ids)
+
     def test_codex_doctor_reports_skill_plugin_and_approval(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
             home = Path(tmp_home)
@@ -2289,6 +2390,65 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("Integration score", rendered)
             self.assertIn("Runtime:", rendered)
             self.assertIn("approval_friction", rendered)
+            self.assertIn("Diagnostics:", rendered)
+            self.assertIn("Action plan:", rendered)
+
+    def test_codex_doctor_explains_low_adoption_and_wrap_up_gap(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            config_dir = home / ".codex"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "config.toml").write_text(
+                '[mcp_servers.explore-cache]\ncommand = "explore-cache-mcp"\n',
+                encoding="utf-8",
+            )
+            sessions_dir = project / "explore-cache" / "sessions"
+            sessions_dir.mkdir(parents=True)
+            (sessions_dir / "active.json").write_text(
+                json.dumps(
+                    {
+                        "session_id": "active",
+                        "status": "active",
+                        "source": "manual",
+                        "files": [],
+                        "events": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (sessions_dir / "ended.json").write_text(
+                json.dumps(
+                    {
+                        "session_id": "ended",
+                        "status": "ended",
+                        "source": "manual",
+                        "files": [],
+                        "events": [],
+                        "write_result": {"decision": "skipped"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            runtime_checks = {
+                "command_path": {"status": "ok", "command": "explore-cache-mcp", "path": "/bin/explore-cache-mcp"},
+                "stdio_handshake": {"status": "ok", "command": "explore-cache-mcp --project <project>", "tool_count": 12},
+            }
+
+            with patch("pathlib.Path.home", return_value=home), patch("explore_cache.config._codex_runtime_checks", return_value=runtime_checks):
+                payload = doctor_codex(str(project))
+
+            diagnostics = {item["area"]: item for item in payload["diagnostics"]}
+            self.assertEqual(diagnostics["workflow_adoption"]["reason"], "workflow_adoption_low")
+            self.assertEqual(diagnostics["wrap_up"]["reason"], "wrap_up_missing_or_inconsistent")
+            action_ids = {item["id"] for item in payload["actions"]}
+            self.assertIn("install_project_skill", action_ids)
+            self.assertIn("install_heartbeat_template", action_ids)
+            self.assertIn("verify_workflow_smoke", action_ids)
+            rendered = format_doctor(payload, "text")
+            self.assertIn("workflow_adoption_low", rendered)
+            self.assertIn("wrap_up_missing_or_inconsistent", rendered)
+            self.assertIn("verify_workflow_smoke", rendered)
 
     def test_codex_doctor_runtime_ready_without_global_config_recommendation(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:

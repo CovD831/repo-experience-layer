@@ -76,6 +76,8 @@ explore-cache doctor --agent codex --project .
 
 Codex 高频路径建议传 `lookup_mode=auto` 与 `response_mode=minimal`；heartbeat 或 wrap-up 可用 `response_mode=silent`。如果要更接近后台守护式“无事不打扰”，可用 `response_mode=attention`，它只在命中、写入或需要裁决时返回内容。`explore_workflow` 是 `explore-workflow` 的兼容别名。
 
+`doctor --agent codex` 会给出 `Diagnostics` 和 `Action plan`，解释 runtime、Skill/plugin/marketplace、heartbeat、approval friction、workflow adoption 和 wrap-up 缺口。安装后建议用一次 `task_start` + 同线程 `wrap_up auto_end=true` smoke 验证 Desktop 路径。
+
 ## 常用命令
 
 ```bash
