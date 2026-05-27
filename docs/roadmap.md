@@ -27,8 +27,11 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code 
 
 ### Big Update 3：Auto-write v2
 
-- auto-write 生成 graph-aware leaves。
-- file/module leaves 自动挂上 symbols/imports/calls evidence。
+- [x] auto-write 对 session.files 中可索引的 Python 文件做懒 graph index，不扫描目录或全仓。
+- [x] file/module leaves 自动挂上 symbols/imports/calls evidence。
+- [x] graph evidence 存在 leaf metadata 中，正文只保留紧凑计数说明。
+- [x] graph 解析失败时降级为普通 semantic leaves，不阻塞写入。
+- [x] `write_result` 返回 graph_files_indexed、graph_symbols_attached、graph_imports_attached、graph_references_attached。
 - 验收：重复探索同一模块时优先更新/补强已有 leaf，而不是堆叠浅层 chunk。
 
 ### Big Update 4：Observability and Quality

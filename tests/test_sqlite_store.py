@@ -251,6 +251,30 @@ class TestSqliteStore:
         assert [row["name"] for row in store.search_symbols("only")] == ["only"]
         assert store.search_symbols("Service") == []
 
+    def test_graph_facts_for_files_groups_by_file(self, store):
+        store.replace_graph_file(
+            "src/a.py",
+            file_hash="hash-1",
+            symbols=[{"name": "Service", "qualname": "Service", "kind": "class", "line_start": 1}],
+            imports=[{"module": "os", "name": "os", "kind": "import", "line": 1}],
+            references=[{"symbol_name": "Service.run", "reference_name": "helper", "kind": "call", "line": 3}],
+        )
+        store.replace_graph_file(
+            "src/b.py",
+            file_hash="hash-2",
+            symbols=[{"name": "other", "qualname": "other", "kind": "function", "line_start": 1}],
+            imports=[],
+            references=[],
+        )
+
+        facts = store.graph_facts_for_files(["src/a.py", "src/missing.py"])
+
+        assert facts["src/a.py"]["symbols"][0]["qualname"] == "Service"
+        assert facts["src/a.py"]["imports"][0]["module"] == "os"
+        assert facts["src/a.py"]["references"][0]["reference_name"] == "helper"
+        assert facts["src/missing.py"] == {"symbols": [], "imports": [], "references": []}
+        assert "src/b.py" not in facts
+
     def test_wal_mode(self, store):
         row = store.conn.execute("PRAGMA journal_mode").fetchone()
         assert row[0] == "wal"

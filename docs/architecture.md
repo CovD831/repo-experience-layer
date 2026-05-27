@@ -49,7 +49,9 @@ Auto-read v2 不在 task_start 全量扫描 graph。它只对 read_plan 能推�
 
 敏感内容过滤在捕获前执行：敏感路径、secret 行和 `<private>...</private>` 块不会进入 summary 或事件文本。
 
-写入通过确定性 semantic leaf extractor 将 session 拆成 summary/file/module/test/decision leaves。leaf 需要足够 summary、文件 evidence 或测试命令 evidence；同一 chunk 内按 kind、source_root、files 和标准化 summary 去重。`write_result` 会报告 leaves_written、leaves_skipped、leaf_kinds 和 read_plan_ready。
+写入通过确定性 semantic leaf extractor 将 session 拆成 summary/file/module/test/decision leaves。Auto-write v2 在写入前只对 session 已读且可索引的 Python 文件做懒 graph index，不扫描目录或全仓；如果文件语法错误或 graph 索引失败，会降级为普通 semantic leaves。
+
+file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保存 `graph_symbols`、`graph_imports`、`graph_references`，leaf evidence 正文只写简短计数，避免 lookup token 膨胀。leaf 需要足够 summary、文件 evidence 或测试命令 evidence；同一 chunk 内按 kind、source_root、files 和标准化 summary 去重。`write_result` 会报告 leaves_written、leaves_skipped、leaf_kinds、read_plan_ready，以及 graph_files_indexed、graph_symbols_attached、graph_imports_attached、graph_references_attached。
 
 ## MCP 工作流
 

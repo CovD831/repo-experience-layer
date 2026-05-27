@@ -34,7 +34,7 @@ Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但
 }
 ```
 
-auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision leaves，并在 `write_result` 中返回 `leaves_written`、`leaves_skipped` 和 `leaf_kinds`。低质量或重复 leaf 会被跳过。
+auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision leaves。对已读 Python 文件，它会懒索引 code graph，并把 symbols/imports/references 作为 file/module leaf 的 metadata evidence；解析失败时自动降级，不影响普通写入。`write_result` 会返回 `leaves_written`、`leaves_skipped`、`leaf_kinds`，以及 `graph_files_indexed` / `graph_symbols_attached` / `graph_imports_attached` / `graph_references_attached`。低质量或重复 leaf 会被跳过。
 
 `explore_workflow` 是 `explore-workflow` 的兼容别名。只有在客户端更适合下划线工具名时才优先使用别名。
 

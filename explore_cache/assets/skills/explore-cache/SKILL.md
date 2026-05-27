@@ -35,7 +35,7 @@ When project documentation is needed, read `llms.txt` first. Use `docs/agent-usa
    - `tags`: optional compact topic tags
    - `lifecycle_phase`: `wrap_up` when the client/thread context supports it
 
-   Auto-write may return `leaves_written`, `leaves_skipped`, and `leaf_kinds`; treat these as passive cache telemetry, not task decisions.
+   Auto-write may return `leaves_written`, `leaves_skipped`, and `leaf_kinds`; for Python files it may also return `graph_files_indexed`, `graph_symbols_attached`, `graph_imports_attached`, and `graph_references_attached` after lazily indexing only the files you provided. Treat these as passive cache telemetry, not task decisions.
 
 4. **Skip wrap-up** for tiny tasks where no reusable understanding was formed, such as typo fixes, formatting-only edits, or tasks with fewer than two meaningful files read.
 

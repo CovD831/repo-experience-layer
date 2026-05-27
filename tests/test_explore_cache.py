@@ -1217,6 +1217,119 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("test", leaf_kinds)
             self.assertIn("decision", leaf_kinds)
 
+    def test_auto_write_attaches_graph_evidence_to_file_and_module_leaves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "service.py").write_text(
+                "import os\n\n"
+                "def helper():\n"
+                "    return os.getcwd()\n\n"
+                "class Service:\n"
+                "    def run(self):\n"
+                "        return helper()\n",
+                encoding="utf-8",
+            )
+            (root / "src" / "api.py").write_text(
+                "from src.service import Service\n\n"
+                "def endpoint():\n"
+                "    return Service().run()\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("graph aware auto write")
+            result = cache.end_session(
+                session.session_id,
+                files=["src/service.py", "src/api.py"],
+                summary="Decision: graph aware auto-write records service symbols, imports, and call evidence.",
+            )
+
+            self.assertIn(result["decision"], {"written", "updated"})
+            self.assertEqual(result["graph_files_indexed"], 2)
+            self.assertGreaterEqual(result["graph_symbols_attached"], 4)
+            self.assertGreaterEqual(result["graph_imports_attached"], 2)
+            self.assertGreaterEqual(result["graph_references_attached"], 3)
+
+            index = cache._load_index()
+            leaves = index.chunks[result["id"]].leaves
+            service_leaf = next(leaf for leaf in leaves if leaf.kind == "file" and leaf.files == ["src/service.py"])
+            self.assertIn("graph_symbols", service_leaf.metadata)
+            self.assertTrue(any(symbol["qualname"] == "Service.run" for symbol in service_leaf.metadata["graph_symbols"]))
+            self.assertTrue(any(imp["module"] == "os" for imp in service_leaf.metadata["graph_imports"]))
+            self.assertTrue(any(ref["reference_name"] == "helper" for ref in service_leaf.metadata["graph_references"]))
+            self.assertIn("Service.run", service_leaf.symbols)
+            self.assertIn("Graph evidence:", service_leaf.evidence)
+
+            module_leaf = next(leaf for leaf in leaves if leaf.kind == "module" and leaf.title == "src")
+            module_symbols = {symbol["qualname"] for symbol in module_leaf.metadata["graph_symbols"]}
+            self.assertIn("endpoint", module_symbols)
+            self.assertIn("Service.run", module_symbols)
+
+    def test_auto_write_graph_parse_failure_degrades_to_plain_leaves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "broken.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+            (root / "src" / "notes.txt").write_text("not python\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("graph parse fallback")
+            result = cache.end_session(
+                session.session_id,
+                files=["src/broken.py", "src/notes.txt"],
+                summary="Decision: syntax errors should not block semantic auto-write leaves.",
+            )
+
+            self.assertIn(result["decision"], {"written", "updated"})
+            self.assertEqual(result["graph_files_indexed"], 1)
+            self.assertEqual(result["graph_symbols_attached"], 0)
+            index = cache._load_index()
+            leaves = index.chunks[result["id"]].leaves
+            broken_leaf = next(leaf for leaf in leaves if leaf.kind == "file" and leaf.files == ["src/broken.py"])
+            self.assertNotIn("graph_symbols", broken_leaf.metadata)
+            self.assertIn("src/broken.py was part of exploration", broken_leaf.summary)
+
+    def test_auto_write_same_file_set_updates_graph_aware_chunk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "a.py").write_text("def alpha():\n    return True\n", encoding="utf-8")
+            (root / "src" / "b.py").write_text("def beta():\n    return alpha()\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            first_session = cache.start_session("first graph write")
+            first = cache.end_session(
+                first_session.session_id,
+                files=["src/a.py", "src/b.py"],
+                summary="Decision: first graph-aware write for alpha and beta files.",
+            )
+            second_session = cache.start_session("second graph write")
+            second = cache.end_session(
+                second_session.session_id,
+                files=["src/b.py", "src/a.py"],
+                summary="Decision: second graph-aware write updates the same exact file signature.",
+            )
+
+            self.assertEqual(second["decision"], "updated")
+            self.assertEqual(first["id"], second["id"])
+            self.assertEqual(len(cache._load_index().chunks), 1)
+
     def test_leaf_quality_filter_skips_low_quality_and_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache = ExploreCache(tmp)

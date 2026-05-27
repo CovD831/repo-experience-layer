@@ -268,7 +268,7 @@ def _dump_yaml_key(key: str, value: Any, indent: int) -> list[str]:
     if isinstance(value, (int, float)):
         return [f"{pad}{key}: {value}"]
     if isinstance(value, str):
-        escaped = value.replace('"', '\\"')
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
         return [f'{pad}{key}: "{escaped}"']
     if isinstance(value, list):
         if not value:
@@ -276,6 +276,10 @@ def _dump_yaml_key(key: str, value: Any, indent: int) -> list[str]:
         lines = [f"{pad}{key}:"]
         for item in value:
             if isinstance(item, dict):
+                if indent >= 2:
+                    escaped = json.dumps(item, ensure_ascii=False, sort_keys=True).replace("\\", "\\\\").replace('"', '\\"')
+                    lines.append(f'{pad}  - "{escaped}"')
+                    continue
                 lines.append(f"{pad}  -")
                 for subkey, subvalue in item.items():
                     lines.extend(_dump_yaml_key(subkey, subvalue, indent + 2))
@@ -300,6 +304,14 @@ def parse_markdown_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return {}, text
     raw = text[4:end]
     body = text[end + 5 :]
+    try:
+        import yaml  # type: ignore
+
+        parsed = yaml.safe_load(raw) or {}
+        if isinstance(parsed, dict):
+            return parsed, body
+    except Exception:
+        pass
     return _parse_yaml_like(raw), body
 
 
@@ -378,7 +390,13 @@ def _parse_scalar(value: str) -> Any:
     if value in {"true", "false"}:
         return value == "true"
     if value.startswith('"') and value.endswith('"'):
-        return value[1:-1].replace('\\"', '"')
+        unescaped = value[1:-1].replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+        if unescaped.startswith(("{", "[")):
+            try:
+                return json.loads(unescaped)
+            except json.JSONDecodeError:
+                pass
+        return unescaped
     try:
         if "." in value:
             return float(value)

@@ -601,6 +601,49 @@ class SqliteStore:
                 return str(row["file_hash"])
         return None
 
+    def graph_facts_for_files(self, files: list[str], *, limit_per_kind: int = 50) -> dict[str, dict[str, list[dict[str, Any]]]]:
+        """Return indexed graph facts grouped by source file.
+
+        This is intentionally file-scoped so auto-write can attach evidence only
+        for files the agent actually read, without scanning or inferring broader
+        repository context.
+        """
+        facts: dict[str, dict[str, list[dict[str, Any]]]] = {
+            file: {"symbols": [], "imports": [], "references": []}
+            for file in sorted(set(files))
+        }
+        if not facts:
+            return facts
+        for file in facts:
+            symbol_rows = self.conn.execute(
+                """SELECT file, name, qualname, kind, line_start, line_end, signature, file_hash, updated_at
+                   FROM code_symbols
+                   WHERE file = ?
+                   ORDER BY line_start, qualname
+                   LIMIT ?""",
+                [file, limit_per_kind],
+            ).fetchall()
+            facts[file]["symbols"] = [dict(row) for row in symbol_rows]
+            import_rows = self.conn.execute(
+                """SELECT file, module, name, alias, kind, line, file_hash, updated_at
+                   FROM code_imports
+                   WHERE file = ?
+                   ORDER BY line, module, name
+                   LIMIT ?""",
+                [file, limit_per_kind],
+            ).fetchall()
+            facts[file]["imports"] = [dict(row) for row in import_rows]
+            reference_rows = self.conn.execute(
+                """SELECT file, symbol_name, reference_name, kind, line, col, context, file_hash, updated_at
+                   FROM code_references
+                   WHERE file = ?
+                   ORDER BY line, reference_name
+                   LIMIT ?""",
+                [file, limit_per_kind],
+            ).fetchall()
+            facts[file]["references"] = [dict(row) for row in reference_rows]
+        return facts
+
     def _check_deduplicate(
         self, content_hash: str, topic_key: str | None
     ) -> str | None:

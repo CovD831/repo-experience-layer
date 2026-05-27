@@ -79,6 +79,8 @@ AUTO_TAG_STOP_WORDS = {
     "model", "type", "service", "module", "helper", "util",
 }
 
+GRAPH_LEAF_EVIDENCE_LIMIT = 20
+
 
 class ExploreCache:
     SQLITE_AVAILABLE = True  # Set to False if sqlite import fails
@@ -805,6 +807,51 @@ class ExploreCache:
         if output_format == "json":
             return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         return "\n".join(f"- {item['file']}" for item in rows) + "\n"
+
+    def _auto_write_graph_evidence(self, files: list[str]) -> dict[str, Any]:
+        """Index and collect graph facts for exactly the files auto-write saw.
+
+        Auto-write is intentionally passive: it never scans directories here.
+        Broken or unparseable files degrade to empty evidence and do not block
+        memory capture.
+        """
+        stats = {
+            "graph_files_indexed": 0,
+            "graph_symbols_attached": 0,
+            "graph_imports_attached": 0,
+            "graph_references_attached": 0,
+        }
+        evidence: dict[str, Any] = {"facts": {}, "errors": [], **stats}
+        if not self.sqlite:
+            return evidence
+        target_files: list[str] = []
+        for file in sorted(set(_normalize_relpath(f) for f in files)):
+            if not should_index_python_path(file):
+                continue
+            path = self.project_root / file
+            if not path.is_file():
+                continue
+            target_files.append(file)
+            try:
+                facts = index_python_file(self.project_root, file)
+                self.sqlite.replace_graph_file(
+                    facts.file,
+                    file_hash=facts.file_hash,
+                    symbols=facts.symbols,
+                    imports=facts.imports,
+                    references=facts.references,
+                )
+                stats["graph_files_indexed"] += 1
+            except Exception as exc:
+                evidence["errors"].append({"file": file, "error": type(exc).__name__})
+        if target_files:
+            facts_by_file = self.sqlite.graph_facts_for_files(target_files, limit_per_kind=GRAPH_LEAF_EVIDENCE_LIMIT)
+            evidence["facts"] = facts_by_file
+            stats["graph_symbols_attached"] = sum(len(facts.get("symbols", [])) for facts in facts_by_file.values())
+            stats["graph_imports_attached"] = sum(len(facts.get("imports", [])) for facts in facts_by_file.values())
+            stats["graph_references_attached"] = sum(len(facts.get("references", [])) for facts in facts_by_file.values())
+        evidence.update(stats)
+        return evidence
 
     def status(self, show: str | None = None, list_only: bool = False, rebuild_index: bool = False) -> str:
         if rebuild_index:
@@ -2003,6 +2050,7 @@ class ExploreCache:
         summary: str,
         metadata: dict[str, Any] | None = None,
         events: list[dict[str, Any]] | None = None,
+        graph_evidence: dict[str, Any] | None = None,
     ) -> tuple[list[ChunkLeafRecord], dict[str, Any]]:
         """Create fine-grained retrieval leaves for a persisted chunk.
 
@@ -2011,6 +2059,7 @@ class ExploreCache:
         """
         source_kind, source_root = self._source_scope_for_files(files)
         base_metadata = dict(metadata or {})
+        graph_evidence = graph_evidence or {}
         leaves: list[ChunkLeafRecord] = [
             ChunkLeafRecord(
                 id=f"{chunk_id}--summary",
@@ -2024,12 +2073,15 @@ class ExploreCache:
                 tags=tags,
                 summary=summary,
                 evidence=f"Task: {task}",
-                metadata=base_metadata,
+                metadata=dict(base_metadata),
             )
         ]
         for file in files:
             file_source_kind, file_source_root = self._source_scope_for_files([file])
             leaf_id = f"{chunk_id}--file-{self._signature([file])}"
+            file_graph = self._leaf_graph_metadata([file], graph_evidence)
+            file_metadata = {**base_metadata, **file_graph} if file_graph else dict(base_metadata)
+            file_graph_note = self._graph_evidence_note(file_graph)
             leaves.append(
                 ChunkLeafRecord(
                     id=leaf_id,
@@ -2040,14 +2092,18 @@ class ExploreCache:
                     source_kind=file_source_kind,
                     source_root=file_source_root,
                     files=[file],
+                    symbols=self._graph_symbol_names(file_graph),
                     tags=tags,
                     summary=f"{file} was part of exploration for: {summary}",
-                    evidence=f"Task: {task}",
-                    metadata=base_metadata,
+                    evidence=f"Task: {task}" + (f"; Graph evidence: {file_graph_note}" if file_graph_note else ""),
+                    metadata=file_metadata,
                 )
             )
         for directory, dir_files in self._module_leaf_groups(files).items():
             module_source_kind, module_source_root = self._source_scope_for_files(dir_files)
+            module_graph = self._leaf_graph_metadata(dir_files, graph_evidence)
+            module_metadata = {**base_metadata, **module_graph} if module_graph else dict(base_metadata)
+            module_graph_note = self._graph_evidence_note(module_graph)
             leaves.append(
                 ChunkLeafRecord(
                     id=f"{chunk_id}--module-{self._signature(dir_files)}",
@@ -2058,10 +2114,11 @@ class ExploreCache:
                     source_kind=module_source_kind,
                     source_root=module_source_root,
                     files=dir_files,
+                    symbols=self._graph_symbol_names(module_graph),
                     tags=tags,
                     summary=f"Module `{directory}` participated in exploration for: {summary}",
-                    evidence=f"Task: {task}",
-                    metadata=base_metadata,
+                    evidence=f"Task: {task}" + (f"; Graph evidence: {module_graph_note}" if module_graph_note else ""),
+                    metadata=module_metadata,
                 )
             )
         for idx, command in enumerate(self._extract_test_commands(events or []), start=1):
@@ -2078,7 +2135,7 @@ class ExploreCache:
                     tags=sorted(set(tags + ["test"])),
                     summary=f"Validation command used during exploration: {command}",
                     evidence=command,
-                    metadata=base_metadata,
+                    metadata=dict(base_metadata),
                 )
             )
         if self._summary_has_decision_signal(summary):
@@ -2095,16 +2152,60 @@ class ExploreCache:
                     tags=sorted(set(tags + ["decision"])),
                     summary=summary,
                     evidence=f"Task: {task}",
-                    metadata=base_metadata,
+                    metadata=dict(base_metadata),
                 )
             )
         leaves, skipped = self._filter_and_dedupe_leaves(leaves)
+        graph_stats = {
+            "graph_files_indexed": int(graph_evidence.get("graph_files_indexed", 0) or 0),
+            "graph_symbols_attached": int(graph_evidence.get("graph_symbols_attached", 0) or 0),
+            "graph_imports_attached": int(graph_evidence.get("graph_imports_attached", 0) or 0),
+            "graph_references_attached": int(graph_evidence.get("graph_references_attached", 0) or 0),
+        }
         return leaves, {
             "leaves_written": len(leaves),
             "leaves_skipped": skipped,
             "leaf_kinds": sorted({leaf.kind for leaf in leaves}),
             "read_plan_ready": bool(leaves),
+            **graph_stats,
         }
+
+    def _leaf_graph_metadata(self, files: list[str], graph_evidence: dict[str, Any]) -> dict[str, Any]:
+        facts_by_file = graph_evidence.get("facts") or {}
+        symbols: list[dict[str, Any]] = []
+        imports: list[dict[str, Any]] = []
+        references: list[dict[str, Any]] = []
+        for file in files:
+            facts = facts_by_file.get(file) or {}
+            symbols.extend(facts.get("symbols", []))
+            imports.extend(facts.get("imports", []))
+            references.extend(facts.get("references", []))
+        if not symbols and not imports and not references:
+            return {}
+        return {
+            "graph_symbols": symbols[:GRAPH_LEAF_EVIDENCE_LIMIT],
+            "graph_imports": imports[:GRAPH_LEAF_EVIDENCE_LIMIT],
+            "graph_references": references[:GRAPH_LEAF_EVIDENCE_LIMIT],
+        }
+
+    def _graph_evidence_note(self, graph_metadata: dict[str, Any]) -> str:
+        if not graph_metadata:
+            return ""
+        counts = {
+            "symbols": len(graph_metadata.get("graph_symbols", [])),
+            "imports": len(graph_metadata.get("graph_imports", [])),
+            "references": len(graph_metadata.get("graph_references", [])),
+        }
+        parts = [f"{value} {name}" for name, value in counts.items() if value]
+        return ", ".join(parts)
+
+    def _graph_symbol_names(self, graph_metadata: dict[str, Any]) -> list[str]:
+        names: list[str] = []
+        for symbol in graph_metadata.get("graph_symbols", []):
+            name = symbol.get("qualname") or symbol.get("name")
+            if name:
+                names.append(str(name))
+        return sorted(set(names))
 
     def _filter_and_dedupe_leaves(self, leaves: list[ChunkLeafRecord]) -> tuple[list[ChunkLeafRecord], int]:
         filtered: list[ChunkLeafRecord] = []
@@ -3003,6 +3104,14 @@ class ExploreCache:
         else:
             chunk_id = self._new_chunk_id(task, files, tags)
         chunk_path = self.chunks_dir / f"{chunk_id}.md"
+        graph_evidence = self._auto_write_graph_evidence(files)
+        capture_metadata["graph_auto_write"] = {
+            "files_indexed": graph_evidence.get("graph_files_indexed", 0),
+            "symbols_attached": graph_evidence.get("graph_symbols_attached", 0),
+            "imports_attached": graph_evidence.get("graph_imports_attached", 0),
+            "references_attached": graph_evidence.get("graph_references_attached", 0),
+            "errors": graph_evidence.get("errors", []),
+        }
         leaves, leaf_stats = self._materialize_leaf_result(
             chunk_id=chunk_id,
             task=task,
@@ -3011,6 +3120,7 @@ class ExploreCache:
             summary=summary,
             metadata=capture_metadata,
             events=session.events,
+            graph_evidence=graph_evidence,
         )
         body = self._render_body(task, files, tags, summary, leaves)
         frontmatter = ChunkRecord(
