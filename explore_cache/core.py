@@ -83,6 +83,8 @@ GRAPH_LEAF_EVIDENCE_LIMIT = 20
 GRAPH_QUERY_TOKEN_STOP_WORDS = {
     "src", "lib", "apps", "packages", "package", "test", "tests",
     "spec", "specs", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+    "component", "components", "page", "pages", "hook", "hooks", "util",
+    "utils", "shared", "common", "index",
 }
 
 
@@ -2349,19 +2351,32 @@ class ExploreCache:
             return []
 
     def _graph_query_candidates(self, query: str) -> list[str]:
-        candidates: list[str] = []
         stripped = query.strip()
-        if stripped:
-            candidates.append(stripped)
+        candidates: list[str] = [stripped] if stripped and not re.search(r"\s", stripped) else []
+        symbol_like: list[str] = []
+        other_tokens: list[str] = []
         for token in re.split(r"[\s/\\:.,;(){}\[\]`'\"]+", stripped):
             token = token.strip()
             if len(token) < 2:
                 continue
-            if token.lower() in GRAPH_QUERY_TOKEN_STOP_WORDS:
+            if self._is_graph_query_noise_token(token):
                 continue
+            if re.search(r"[A-Z_]", token) or re.search(r"\d", token):
+                symbol_like.append(token)
+            else:
+                other_tokens.append(token)
+        for token in symbol_like + other_tokens:
             if token not in candidates:
                 candidates.append(token)
         return candidates[:8]
+
+    def _is_graph_query_noise_token(self, token: str) -> bool:
+        lowered = token.lower()
+        if lowered in GRAPH_QUERY_TOKEN_STOP_WORDS and token == lowered:
+            return True
+        if lowered.startswith("."):
+            return True
+        return False
 
     def _resolve_thread_session(
         self,

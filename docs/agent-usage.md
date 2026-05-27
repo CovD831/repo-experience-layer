@@ -18,7 +18,7 @@ Explore Cache 是被动记忆层。Agent 应该用它减少重复读代码，但
 
 当响应包含 `read_plan` 时，先看 `next_action`：`use_cache` 时优先使用 `recommended_leaf_hits` / `expand_next`；`read_suggested_files` 时读取 `read_files_if_needed`；`expand_context` 时展开推荐 chunk/leaf；`no_match` 时按常规方式探索。
 
-如果 `read_plan` 包含 `recommended_symbols`、`impact_files` 或 `graph_confidence`，先把这些当作结构化导航线索：优先读取相关 symbol 所在文件，再根据 leaf 记忆补足背景。
+如果 `read_plan` 包含 `recommended_symbols`、`impact_files` 或 `graph_confidence`，先把这些当作结构化导航线索：优先读取相关 symbol 所在文件，再根据 leaf 记忆补足背景。Graph 推荐会尽量压低 `src/components/utils` 这类路径词噪音，但它仍只是导航事实；真正改动前仍要读取文件确认上下文。
 
 任务接近收尾时，如果读了有意义的源码、文档或配置，并形成可复用理解，调用：
 
@@ -47,7 +47,7 @@ auto-write 会尽量把本次 session 拆成 summary/file/module/test/decision l
 - `search`：返回紧凑索引、`leaf_hits` 和 `explore-cache://chunk/<id>#leaf/<leaf-id>` 引用。
 - `timeline`：查看某个 chunk 或 query 附近的 session/chunk 时间线。
 - `get-chunks`：只对选中的 ID 批量读取完整详情，包括 chunk 内 knowledge leaves。
-- `graph symbols` / `graph impact`：查看 Python / JS / TS code graph 的 symbol 和影响文件，可按 `language` 过滤。
+- `graph symbols` / `graph impact`：查看 Python / JS / TS code graph 的 symbol 和影响文件，可按 `language` 过滤。Python facts 包含 method/test/decorator 线索；JS/TS facts 包含 default export、component、object method、type/interface、re-export 和 call references。
 
 本地调试可手动运行 `explore-cache viewer --project . --host 127.0.0.1 --port 37777`。Viewer 只读，不会自动启动，也不替 agent 做决策。需要诊断缓存质量时，优先读取 `explore-cache report --project . --format json` 或 MCP `report`，看 `observability` 中的 auto-read、auto-write、leaf quality、graph health、relations 和 session health。需要维护建议时先运行 `quality plan`；只有确认要执行低风险动作时才运行 `quality apply`，它不会删除/合并 leaf、删除 chunk、清理 session 或裁决 relation。
 

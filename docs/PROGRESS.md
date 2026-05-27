@@ -33,3 +33,13 @@
 - [x] 在 Python AST graph 外新增 JavaScript / TypeScript / JSX / TSX 轻量启发式索引
 - [x] SQLite graph facts 增加 language 维度，CLI/MCP graph 查询支持可选 language 过滤
 - [x] read_plan lazy refresh、auto-write graph evidence 和 quality graph refresh 支持可索引 JS/TS 文件
+
+## Phase 2: Reliable Context Infrastructure
+- [x] Big Update 7: Graph Precision & Recommendation Quality
+  - [x] JS/TS parser 补齐 default export、React component、object method、type/interface、re-export 和 hook call 相关事实
+  - [x] Python graph 标记 method、test function 和 decorator 元信息
+  - [x] read_plan graph query 优先符号词并过滤常见路径噪音，降低宽泛 query 的无关推荐
+- [ ] Big Update 8: Codex Desktop No-Touch Adoption
+- [ ] Big Update 9: Effectiveness Metrics & Evaluation
+- [ ] Big Update 10: Cache Quality Governance
+- [ ] Big Update 11: Cross-Repo / Reference Context

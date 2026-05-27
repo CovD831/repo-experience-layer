@@ -56,6 +56,45 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code 
 - [x] read_plan lazy refresh 和 auto-write graph-aware evidence 支持已读 JS/TS 文件。
 - 验收：跨语言项目也能获得结构化 read_plan 和 graph-aware evidence。
 
+## Phase 2：Reliable Context Infrastructure
+
+Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到真实使用闭环：Codex/agent 每天能稳定复用上下文、少重复读代码、少打扰、可诊断、可维护、可跨 repo 使用。
+
+### Big Update 7：Graph Precision & Recommendation Quality
+
+- [x] JS/TS graph 增强 default export、React component、hook call、object method、type/interface、re-export 等轻量结构事实。
+- [x] Python graph 增强 method/test function/decorator 元信息，继续基于标准库 AST。
+- [x] read_plan graph query 优先符号词并过滤常见路径噪音，降低宽泛 query 带来的无关文件推荐。
+- 验收：真实 Python + TSX smoke 中，read_plan 推荐相关文件优先，宽泛路径词不会明显污染结果。
+
+### Big Update 8：Codex Desktop No-Touch Adoption
+
+- 强化 `doctor --agent codex`，解释 workflow adoption 低、wrap-up 缺失和 approval friction 的具体原因。
+- 补齐 project Skill / plugin / heartbeat / marketplace 的安装与诊断闭环。
+- 明确 Desktop 优先路径，CLI 作为降级路径。
+- 验收：doctor 能给出“为什么没自动用起来”的可执行诊断，安装后 task_start/wrap_up 路径可验证。
+
+### Big Update 9：Effectiveness Metrics & Evaluation
+
+- 新增 effectiveness report：read_plan 采纳率、重复读文件减少量、saved token 估算质量、auto-write skip 原因拆解。
+- 增加可重复 benchmark scenarios：cold start、warm cache、stale graph、Codex Desktop workflow。
+- report/stats/viewer 展示“当前项目缓存是否值得信”的健康判断。
+- 验收：维护者能用一条 report 判断本项目缓存效果、风险和下一步动作。
+
+### Big Update 10：Cache Quality Governance
+
+- 改进 relation candidates，让 duplicate / related / supersedes / conflicts 建议更少更准。
+- 增加 stale chunk review 工作流，但继续保持手动裁决。
+- `quality apply` 仍只执行低风险动作：graph refresh、pending relation creation、session cleanup preview。
+- 验收：质量维护能批量降噪，但不自动删除重要记忆、不替 agent 做判断。
+
+### Big Update 11：Cross-Repo / Reference Context
+
+- 强化 `source_kind` / `source_root` 在 graph、leaf、sync 中的展示和过滤。
+- 改进 sync import/export 的可理解性和冲突提示。
+- 支持 reference repo 作为参考上下文，但不混同当前 repo 代码事实。
+- 验收：跨 repo 查询能清楚显示来源、freshness、适用边界，不误注入当前项目。
+
 ## 默认策略
 
 - JS/TS 第一阶段不引入 Tree-sitter、Node 或 TypeScript compiler；解析失败降级为空 graph facts。

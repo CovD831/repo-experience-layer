@@ -51,6 +51,24 @@ def test_index_python_file_extracts_symbols_imports_and_calls(tmp_path: Path):
     )
 
 
+def test_index_python_file_marks_methods_tests_and_decorators(tmp_path: Path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_service.py").write_text(
+        "class ServiceTests:\n"
+        "    @pytest.mark.slow\n"
+        "    def test_run(self):\n"
+        "        return helper()\n",
+        encoding="utf-8",
+    )
+    facts = index_python_file(tmp_path, "tests/test_service.py")
+    symbols = {item["qualname"]: item for item in facts.symbols}
+    assert symbols["ServiceTests.test_run"]["kind"] == "test_function"
+    assert symbols["ServiceTests.test_run"]["decorators"] == ["pytest.mark.slow"]
+    references = {(item["reference_name"], item["kind"], item["context"]) for item in facts.references}
+    assert ("pytest.mark.slow", "decorator", "ServiceTests.test_run") in references
+    assert ("helper", "call", "ServiceTests.test_run") in references
+
+
 def test_discover_python_files_ignores_cache_dirs(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "explore-cache").mkdir()
@@ -84,6 +102,51 @@ def test_index_graph_file_extracts_javascript_and_typescript_facts(tmp_path: Pat
     assert {"memo", "helper", "value.trim", "fetch"}.issubset(
         {item["reference_name"] for item in facts.references}
     )
+
+
+def test_index_graph_file_extracts_js_ts_precision_facts(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "ProfilePanel.tsx").write_text(
+        "import React, { useEffect } from 'react';\n"
+        "export { formatName as formatProfileName } from './formatters';\n"
+        "export * from './shared';\n\n"
+        "export interface ProfileProps { name: string }\n"
+        "export type ProfileState = { active: boolean };\n\n"
+        "const handlers = {\n"
+        "  loadProfile(id: string) {\n"
+        "    return fetchProfile(id);\n"
+        "  },\n"
+        "  saveProfile: async (profile: ProfileState) => persistProfile(profile),\n"
+        "};\n\n"
+        "export default function ProfilePanel(props: ProfileProps) {\n"
+        "  useEffect(() => handlers.loadProfile(props.name), [props.name]);\n"
+        "  return <section>{props.name}</section>;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    facts = index_graph_file(tmp_path, "src/ProfilePanel.tsx")
+    symbols = {item["qualname"]: item for item in facts.symbols}
+    imports = {(item["module"], item["name"], item["alias"], item["kind"]) for item in facts.imports}
+    references = {item["reference_name"] for item in facts.references}
+    assert symbols["ProfilePanel"]["kind"] == "component"
+    assert symbols["ProfileProps"]["kind"] == "interface"
+    assert symbols["ProfileState"]["kind"] == "type"
+    assert symbols["handlers.loadProfile"]["kind"] == "object_method"
+    assert symbols["handlers.saveProfile"]["kind"] == "object_method"
+    assert ("./formatters", "formatName", "formatProfileName", "re_export") in imports
+    assert ("./shared", "*", "", "export_from") in imports
+    assert {"useEffect", "handlers.loadProfile", "fetchProfile", "persistProfile"}.issubset(references)
+
+
+def test_index_graph_file_names_anonymous_default_export_from_file(tmp_path: Path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "SettingsPanel.tsx").write_text(
+        "export default () => renderSettings();\n",
+        encoding="utf-8",
+    )
+    facts = index_graph_file(tmp_path, "src/SettingsPanel.tsx")
+    assert {"SettingsPanel"}.issubset({item["qualname"] for item in facts.symbols})
+    assert "renderSettings" in {item["reference_name"] for item in facts.references}
 
 
 def test_index_graph_file_javascript_syntax_like_content_does_not_raise(tmp_path: Path):
@@ -181,6 +244,42 @@ def test_graph_symbol_search_prioritizes_symbol_matches_over_file_matches(tmp_pa
     cache.graph_index()
     results = cache.graph_symbols("App", language="typescript")
     assert results.index('"name": "App"') < results.index('"name": "ProfileCard"')
+
+
+def test_read_plan_graph_recommendations_filter_path_token_noise(tmp_path: Path):
+    (tmp_path / "src" / "components").mkdir(parents=True)
+    (tmp_path / "src" / "utils").mkdir(parents=True)
+    (tmp_path / "src" / "components" / "ProfilePanel.tsx").write_text(
+        "export function ProfilePanel() {\n"
+        "  return renderProfile();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "components" / "SettingsPanel.tsx").write_text(
+        "export function SettingsPanel() {\n"
+        "  return renderSettings();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "utils" / "profile.ts").write_text(
+        "export function normalizeProfile() {\n"
+        "  return true;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    cache = ExploreCache(str(tmp_path))
+    cache.graph_index()
+    result = cache.observe_and_maybe_write(
+        task="update ProfilePanel component",
+        lookup_query="src components ProfilePanel",
+        lifecycle_phase="task_start",
+        lookup_mode="auto",
+        response_mode="minimal",
+    )
+    read_plan = result["read_plan"]
+    assert read_plan["recommended_symbols"][0]["qualname"] == "ProfilePanel"
+    assert read_plan["read_files_if_needed"][0] == "src/components/ProfilePanel.tsx"
+    assert "src/components/SettingsPanel.tsx" not in read_plan["read_files_if_needed"]
 
 
 def test_read_plan_uses_graph_when_leaf_cache_is_weak(tmp_path: Path):
