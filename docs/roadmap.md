@@ -108,9 +108,9 @@ Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：
 
 ### Big Update 13：Desktop Workflow Reliability
 
-- 强化 Codex Desktop thread/session 绑定诊断，减少 stale active session 和 wrap-up 漏收。
-- 增加 Desktop workflow smoke report，覆盖 task_start、read adoption、wrap_up、auto_end。
-- 验收：doctor/report 能说明 Desktop 生命周期是否真正无感闭环。
+- [x] 强化 Codex Desktop thread/session 绑定诊断，减少 stale active session 和 wrap-up 漏收。
+- [x] 增加 Desktop workflow smoke report，覆盖 task_start、read adoption、wrap_up、auto_end。
+- [x] 验收：doctor/report 能说明 Desktop 生命周期是否真正无感闭环。
 
 ### Big Update 14：Reference Context UX
 

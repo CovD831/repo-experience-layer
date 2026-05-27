@@ -78,7 +78,9 @@ Codex Desktop 路径通过 Skill、MCP、doctor 诊断和可选 heartbeat 接近
 
 MCP server 负责 `thread_index.json` 的绑定、复用、失效恢复和静默收尾。Agent 不需要手工维护 thread index。
 
-`doctor --agent codex` 同时检查静态安装和真实 runtime：全局 MCP 配置、stdio handshake、项目 Skill、repo plugin、marketplace、heartbeat template、approval friction、workflow adoption 和 wrap-up rate。它返回机器可读 `diagnostics` 与 `actions`，text 输出也会展示 Action plan，用于解释“为什么没有自动用起来”。
+每次 workflow 调用都会记录轻量 `workflow_lifecycle` 事件。report 的 session health 会统计 task_start、wrap_up、auto_end、thread-bound sessions、binding create/reuse/reset 和 Desktop health judgment，用来判断 Desktop 路径是否真的闭环。
+
+`doctor --agent codex` 同时检查静态安装和真实 runtime：全局 MCP 配置、stdio handshake、项目 Skill、repo plugin、marketplace、heartbeat template、approval friction、workflow adoption、wrap-up rate 和 Desktop lifecycle。它返回机器可读 `diagnostics` 与 `actions`，text 输出也会展示 Action plan，用于解释“为什么没有自动用起来”。
 
 ## Sync 和冲突
 

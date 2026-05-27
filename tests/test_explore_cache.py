@@ -1172,6 +1172,8 @@ class ExploreCacheTests(unittest.TestCase):
             start_payload = json.loads(start["result"]["content"][0]["text"])
             self.assertEqual(start_payload["status"], "active")
             self.assertEqual(start_payload["thread_binding"]["state"], "created")
+            self.assertEqual(start_payload["lifecycle_phase"], "task_start")
+            self.assertFalse(start_payload["auto_end"])
             self.assertIn("read_plan", start_payload)
 
             wrap = server._handle(
@@ -1197,10 +1199,26 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(wrap_payload["response_mode"], "silent")
             self.assertEqual(wrap_payload["session_id"], start_payload["session_id"])
 
+            report = json.loads(ExploreCache(str(root)).report("json"))
+            session_health = report["observability"]["session_health"]
+            self.assertEqual(session_health["task_start_events"], 1)
+            self.assertEqual(session_health["wrap_up_events"], 1)
+            self.assertEqual(session_health["auto_end_events"], 1)
+            self.assertEqual(session_health["thread_bound_sessions"], 1)
+            self.assertTrue(session_health["desktop_workflow_ready"])
+            self.assertEqual(session_health["desktop_health_judgment"], "healthy")
+            self.assertEqual(report["observability"]["summary"]["desktop_health_judgment"], "healthy")
+
             payload = doctor_codex(str(root))
             self.assertEqual(payload["signals"]["sessions"], 1)
             self.assertEqual(payload["signals"]["ended_sessions"], 1)
             self.assertEqual(payload["signals"]["workflow_like_sessions"], 1)
+            self.assertEqual(payload["metrics"]["desktop_task_start_count"], 1)
+            self.assertEqual(payload["metrics"]["desktop_wrap_up_count"], 1)
+            self.assertEqual(payload["metrics"]["desktop_auto_end_count"], 1)
+            self.assertTrue(payload["metrics"]["desktop_workflow_ready"])
+            diagnostics = {item["area"]: item for item in payload["diagnostics"]}
+            self.assertEqual(diagnostics["desktop_lifecycle"]["reason"], "desktop_lifecycle_closed")
 
     def test_mcp_server_resources_and_prompts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1387,6 +1405,10 @@ class ExploreCacheTests(unittest.TestCase):
             )
             self.assertEqual(wrap_up["session_id"], session_id)
             self.assertEqual(wrap_up["summary_payload"]["status"], "ended")
+            session_payload = json.loads((root / "explore-cache" / "sessions" / f"{session_id}.json").read_text(encoding="utf-8"))
+            lifecycle_events = [event for event in session_payload["events"] if event["type"] == "workflow_lifecycle"]
+            self.assertEqual([event["payload"]["lifecycle_phase"] for event in lifecycle_events], ["task_start", "observe", "wrap_up"])
+            self.assertTrue(lifecycle_events[-1]["payload"]["auto_end"])
 
     def test_explore_workflow_thread_binding_recovers_from_missing_session(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2558,6 +2580,64 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("workflow_adoption_low", rendered)
             self.assertIn("wrap_up_missing_or_inconsistent", rendered)
             self.assertIn("verify_workflow_smoke", rendered)
+
+    def test_codex_doctor_warns_about_stale_desktop_thread_session(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            config_dir = home / ".codex"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "config.toml").write_text(
+                '[mcp_servers.explore-cache]\ncommand = "explore-cache-mcp"\n',
+                encoding="utf-8",
+            )
+            sessions_dir = project / "explore-cache" / "sessions"
+            sessions_dir.mkdir(parents=True)
+            old_time = "2000-01-01T00:00:00+00:00"
+            (sessions_dir / "desktop-active.json").write_text(
+                json.dumps(
+                    {
+                        "session_id": "desktop-active",
+                        "status": "active",
+                        "source": "auto",
+                        "created_at": old_time,
+                        "updated_at": old_time,
+                        "files": [],
+                        "events": [
+                            {
+                                "type": "workflow_lifecycle",
+                                "ts": old_time,
+                                "payload": {
+                                    "lifecycle_phase": "task_start",
+                                    "auto_end": False,
+                                    "thread_id": "desktop-thread",
+                                    "thread_binding": {"state": "created", "thread_id": "desktop-thread", "session_id": "desktop-active"},
+                                },
+                            }
+                        ],
+                        "metadata": {"thread_id": "desktop-thread"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            runtime_checks = {
+                "command_path": {"status": "ok", "command": "explore-cache-mcp", "path": "/bin/explore-cache-mcp"},
+                "stdio_handshake": {"status": "ok", "command": "explore-cache-mcp --project <project>", "tool_count": 12},
+            }
+
+            with patch("pathlib.Path.home", return_value=home), patch("explore_cache.config._codex_runtime_checks", return_value=runtime_checks):
+                payload = doctor_codex(str(project))
+
+            self.assertEqual(payload["metrics"]["thread_bound_sessions"], 1)
+            self.assertEqual(payload["metrics"]["stale_thread_bound_active"], 1)
+            self.assertEqual(payload["metrics"]["desktop_health_judgment"], "attention")
+            diagnostics = {item["area"]: item for item in payload["diagnostics"]}
+            self.assertEqual(diagnostics["desktop_lifecycle"]["reason"], "desktop_stale_thread_sessions")
+            action_ids = {item["id"] for item in payload["actions"]}
+            self.assertIn("verify_desktop_lifecycle", action_ids)
+            rendered = format_doctor(payload, "text")
+            self.assertIn("desktop_stale_thread_sessions", rendered)
+            self.assertIn("verify_desktop_lifecycle", rendered)
 
     def test_codex_doctor_runtime_ready_without_global_config_recommendation(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:

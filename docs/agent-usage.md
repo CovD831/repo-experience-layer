@@ -74,7 +74,7 @@ Codex Desktop 推荐使用 MCP + Skill + 可选 plugin / heartbeat。
 - 收尾或 heartbeat：调用 `explore-workflow`，带 `auto_end=true`、`lifecycle_phase=wrap_up`、`response_mode=silent`。如果希望无事不打扰，可改用 `response_mode=attention`。
 
 Desktop 不需要手工维护 `thread_index.json`。线程绑定、session 复用、失效恢复和静默收尾由 MCP server 处理。
-如果 doctor 报告 workflow adoption 低、wrap-up 缺失或 approval friction，先按 Action plan 修复 Skill/MCP/heartbeat/approval，再用一次 task_start + wrap_up smoke 验证。
+report 会在 session health 中展示 Desktop lifecycle judgment，以及 task_start、wrap_up、auto_end 和 thread binding 统计。如果 doctor 报告 workflow adoption 低、Desktop lifecycle 不完整、wrap-up 缺失或 approval friction，先按 Action plan 修复 Skill/MCP/heartbeat/approval，再用一次同 thread 的 task_start + silent auto_end wrap_up smoke 验证。
 
 ## Codex CLI
 

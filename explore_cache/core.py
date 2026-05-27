@@ -1063,6 +1063,8 @@ class ExploreCache:
             "leaf_graph_evidence_coverage": observability["leaf_quality"]["graph_evidence_coverage"],
             "graph_stale_files": observability["graph_health"]["stale_files"],
             "graph_missing_files": observability["graph_health"]["missing_files"],
+            "desktop_health_judgment": observability["session_health"].get("desktop_health_judgment"),
+            "desktop_workflow_ready": observability["session_health"].get("desktop_workflow_ready"),
             "top_warnings": observability["top_warnings"],
         }
         payload["effectiveness_summary"] = effectiveness["summary"]
@@ -1270,6 +1272,8 @@ class ExploreCache:
                 "leaf_graph_evidence_coverage": leaf_quality["graph_evidence_coverage"],
                 "graph_stale_files": graph_health["stale_files"],
                 "graph_missing_files": graph_health["missing_files"],
+                "desktop_health_judgment": session_health.get("desktop_health_judgment"),
+                "desktop_workflow_ready": session_health.get("desktop_workflow_ready"),
                 "warnings": len(top_warnings),
             },
             "quality_actions_summary": self._quality_actions_summary(quality_actions),
@@ -2044,20 +2048,72 @@ class ExploreCache:
         stale_active = 0
         workflow_like = 0
         written = 0
+        workflow_lifecycle_events = 0
+        task_start_events = 0
+        wrap_up_events = 0
+        auto_end_events = 0
+        thread_bound_sessions = 0
+        thread_binding_states: dict[str, int] = {}
+        stale_thread_bound_active = 0
         now = datetime.now(timezone.utc)
         for session in sessions:
+            thread_bound = bool(session.metadata.get("thread_id"))
+            session_stale_active = False
             if session.status == "active":
                 active += 1
                 ts = self._parse_time(session.updated_at or session.created_at)
                 if ts and (now - ts).total_seconds() > 86400:
                     stale_active += 1
+                    session_stale_active = True
             elif session.status == "ended":
                 ended += 1
+            for event in session.events:
+                if event.get("type") != "workflow_lifecycle":
+                    continue
+                payload = event.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
+                workflow_lifecycle_events += 1
+                phase = str(payload.get("lifecycle_phase") or "")
+                if phase == "task_start":
+                    task_start_events += 1
+                if phase == "wrap_up":
+                    wrap_up_events += 1
+                if payload.get("auto_end"):
+                    auto_end_events += 1
+                binding = payload.get("thread_binding") or {}
+                if isinstance(binding, dict):
+                    state = str(binding.get("state") or "unknown")
+                    thread_binding_states[state] = thread_binding_states.get(state, 0) + 1
+                    if state != "unbound":
+                        thread_bound = True
+                elif payload.get("thread_id"):
+                    thread_bound = True
             if session.source in {"auto", "mcp", "event-derived"} and (session.events or session.files):
                 workflow_like += 1
             if isinstance(session.write_result, dict) and session.write_result.get("decision") in {"written", "updated"}:
                 written += 1
+            if thread_bound:
+                thread_bound_sessions += 1
+                if session_stale_active:
+                    stale_thread_bound_active += 1
         total = len(sessions)
+        desktop_ready = bool(thread_bound_sessions and task_start_events and wrap_up_events and auto_end_events and stale_thread_bound_active == 0)
+        desktop_next_actions: list[str] = []
+        if not thread_bound_sessions:
+            desktop_judgment = "missing"
+            desktop_next_actions.append("pass_thread_id")
+        elif not task_start_events:
+            desktop_judgment = "partial"
+            desktop_next_actions.append("call_task_start")
+        elif not wrap_up_events or not auto_end_events:
+            desktop_judgment = "attention"
+            desktop_next_actions.append("call_silent_auto_end_wrap_up")
+        elif stale_thread_bound_active:
+            desktop_judgment = "attention"
+            desktop_next_actions.append("cleanup_or_wrap_stale_thread_sessions")
+        else:
+            desktop_judgment = "healthy"
         return {
             "total": total,
             "active": active,
@@ -2066,6 +2122,19 @@ class ExploreCache:
             "workflow_adoption_rate": 0.0 if total == 0 else workflow_like / total,
             "wrap_up_rate": 0.0 if total == 0 else ended / total,
             "write_rate": 0.0 if ended == 0 else written / ended,
+            "workflow_lifecycle_events": workflow_lifecycle_events,
+            "task_start_events": task_start_events,
+            "wrap_up_events": wrap_up_events,
+            "auto_end_events": auto_end_events,
+            "thread_bound_sessions": thread_bound_sessions,
+            "thread_binding_states": thread_binding_states,
+            "thread_binding_created_count": thread_binding_states.get("created", 0),
+            "thread_binding_reused_count": thread_binding_states.get("reused", 0),
+            "thread_binding_reset_count": thread_binding_states.get("reset", 0),
+            "stale_thread_bound_active": stale_thread_bound_active,
+            "desktop_workflow_ready": desktop_ready,
+            "desktop_health_judgment": desktop_judgment,
+            "desktop_next_actions": desktop_next_actions,
         }
 
     def _parse_time(self, value: str | None) -> datetime | None:
@@ -2102,6 +2171,8 @@ class ExploreCache:
             warnings.append("relation_candidates_pending")
         if session_health["stale_active"] > 0:
             warnings.append("stale_active_sessions")
+        if session_health.get("desktop_health_judgment") in {"partial", "attention"}:
+            warnings.append("desktop_workflow_incomplete")
         return warnings[:10]
 
     def invalidate(
@@ -2223,6 +2294,16 @@ class ExploreCache:
                 session.status = "active" if event_type == "task_start" else "ended"
             if event_type == "task_end":
                 auto_end = True
+        lifecycle_payload = {
+            "lifecycle_phase": phase,
+            "auto_end": bool(auto_end),
+            "lookup_mode": lookup_mode,
+            "response_mode": response_mode,
+            "thread_binding": binding_info,
+        }
+        if thread_id:
+            lifecycle_payload["thread_id"] = thread_id
+        self.record_session_event(session.session_id, "workflow_lifecycle", lifecycle_payload)
         session = self._load_session(session.session_id)
         observed_files = self._collect_files_from_events(recorded_events)
         if files:
@@ -2268,6 +2349,8 @@ class ExploreCache:
         payload = {
             "session_id": session.session_id,
             "thread_binding": binding_info,
+            "lifecycle_phase": phase,
+            "auto_end": bool(auto_end),
             "lookup_hit": lookup_payload.get("lookup_hit") if lookup_payload else None,
             "read_plan": read_plan,
             "write_decision": write_result or session.write_result or None,
@@ -2318,6 +2401,8 @@ class ExploreCache:
             "status": summary.get("status"),
             "files_observed": summary.get("files_observed"),
             "suggested_next_action": summary.get("suggested_next_action"),
+            "lifecycle_phase": payload.get("lifecycle_phase"),
+            "auto_end": payload.get("auto_end"),
             "lookup_mode": payload.get("lookup_mode"),
             "response_mode": response_mode,
         }

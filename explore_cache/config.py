@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from importlib import resources
 import shutil
@@ -984,6 +985,81 @@ def _doctor_action(action_id: str, priority: str, title: str, command: str | Non
     return payload
 
 
+def _parse_doctor_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _codex_session_lifecycle_signals(session_payloads: list[dict[str, Any]]) -> dict[str, Any]:
+    task_start_events = 0
+    wrap_up_events = 0
+    auto_end_events = 0
+    workflow_lifecycle_events = 0
+    thread_bound_sessions = 0
+    stale_thread_bound_active = 0
+    binding_states: dict[str, int] = {}
+    now = datetime.now(timezone.utc)
+    for payload in session_payloads:
+        metadata = payload.get("metadata") or {}
+        thread_bound = isinstance(metadata, dict) and bool(metadata.get("thread_id"))
+        for event in payload.get("events") or []:
+            if not isinstance(event, dict) or event.get("type") != "workflow_lifecycle":
+                continue
+            event_payload = event.get("payload") or {}
+            if not isinstance(event_payload, dict):
+                continue
+            workflow_lifecycle_events += 1
+            phase = str(event_payload.get("lifecycle_phase") or "")
+            if phase == "task_start":
+                task_start_events += 1
+            if phase == "wrap_up":
+                wrap_up_events += 1
+            if event_payload.get("auto_end"):
+                auto_end_events += 1
+            binding = event_payload.get("thread_binding") or {}
+            if isinstance(binding, dict):
+                state = str(binding.get("state") or "unknown")
+                binding_states[state] = binding_states.get(state, 0) + 1
+                if state != "unbound":
+                    thread_bound = True
+            elif event_payload.get("thread_id"):
+                thread_bound = True
+        if thread_bound:
+            thread_bound_sessions += 1
+            if payload.get("status") == "active":
+                updated_at = _parse_doctor_time(str(payload.get("updated_at") or payload.get("created_at") or ""))
+                if updated_at and (now - updated_at).total_seconds() > 86400:
+                    stale_thread_bound_active += 1
+    desktop_ready = bool(thread_bound_sessions and task_start_events and wrap_up_events and auto_end_events and stale_thread_bound_active == 0)
+    if not thread_bound_sessions:
+        judgment = "missing"
+    elif not task_start_events:
+        judgment = "partial"
+    elif not wrap_up_events or not auto_end_events or stale_thread_bound_active:
+        judgment = "attention"
+    else:
+        judgment = "healthy"
+    return {
+        "workflow_lifecycle_events": workflow_lifecycle_events,
+        "desktop_task_start_count": task_start_events,
+        "desktop_wrap_up_count": wrap_up_events,
+        "desktop_auto_end_count": auto_end_events,
+        "thread_bound_sessions": thread_bound_sessions,
+        "stale_thread_bound_active": stale_thread_bound_active,
+        "thread_binding_states": binding_states,
+        "thread_binding_created_count": binding_states.get("created", 0),
+        "thread_binding_reused_count": binding_states.get("reused", 0),
+        "thread_binding_reset_count": binding_states.get("reset", 0),
+        "desktop_workflow_ready": desktop_ready,
+        "desktop_health_judgment": judgment,
+    }
+
+
 def _codex_doctor_diagnostics(
     *,
     has_mcp: bool,
@@ -1000,6 +1076,7 @@ def _codex_doctor_diagnostics(
     workflow_like_sessions: int,
     wrap_up_rate: float,
     workflow_adoption_rate: float,
+    lifecycle_signals: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     diagnostics: list[dict[str, Any]] = []
     actions: list[dict[str, Any]] = []
@@ -1055,6 +1132,49 @@ def _codex_doctor_diagnostics(
     elif total_sessions:
         diagnostics.append(_doctor_diagnostic("wrap_up", "ok", "wrap_up_observed", f"{ended_sessions}/{total_sessions} sessions are ended."))
 
+    if lifecycle_signals["desktop_workflow_ready"]:
+        diagnostics.append(
+            _doctor_diagnostic(
+                "desktop_lifecycle",
+                "ok",
+                "desktop_lifecycle_closed",
+                f"Desktop lifecycle has task_start={lifecycle_signals['desktop_task_start_count']} wrap_up={lifecycle_signals['desktop_wrap_up_count']} auto_end={lifecycle_signals['desktop_auto_end_count']} across {lifecycle_signals['thread_bound_sessions']} thread-bound sessions.",
+            )
+        )
+    elif lifecycle_signals["thread_bound_sessions"] and lifecycle_signals["stale_thread_bound_active"]:
+        diagnostics.append(
+            _doctor_diagnostic(
+                "desktop_lifecycle",
+                "warning",
+                "desktop_stale_thread_sessions",
+                f"{lifecycle_signals['stale_thread_bound_active']} thread-bound active sessions look stale; Desktop wrap-up may be missing or blocked.",
+                "verify_desktop_lifecycle",
+            )
+        )
+        actions.append(_doctor_action("verify_desktop_lifecycle", "medium", "Verify Desktop task_start and silent auto_end wrap_up", None, "Use the MCP explore-workflow tool with a stable thread_id, lifecycle_phase=task_start, then lifecycle_phase=wrap_up and auto_end=true."))
+    elif lifecycle_signals["thread_bound_sessions"] and (not lifecycle_signals["desktop_wrap_up_count"] or not lifecycle_signals["desktop_auto_end_count"]):
+        diagnostics.append(
+            _doctor_diagnostic(
+                "desktop_lifecycle",
+                "warning",
+                "desktop_wrap_up_missing",
+                f"Desktop task_start is visible, but wrap_up/auto_end is incomplete: wrap_up={lifecycle_signals['desktop_wrap_up_count']} auto_end={lifecycle_signals['desktop_auto_end_count']}.",
+                "verify_desktop_lifecycle",
+            )
+        )
+        actions.append(_doctor_action("verify_desktop_lifecycle", "medium", "Verify Desktop task_start and silent auto_end wrap_up", None, "A no-touch Desktop path needs both task_start and silent auto_end wrap_up on the same thread."))
+    elif total_sessions:
+        diagnostics.append(
+            _doctor_diagnostic(
+                "desktop_lifecycle",
+                "warning",
+                "desktop_thread_binding_not_seen",
+                "Sessions exist, but doctor has not seen thread-bound Desktop lifecycle events yet.",
+                "verify_desktop_lifecycle",
+            )
+        )
+        actions.append(_doctor_action("verify_desktop_lifecycle", "low", "Verify Desktop thread-bound workflow", None, "Pass thread_id and lifecycle_phase to explore-workflow from Codex Desktop to make lifecycle health measurable."))
+
     install_ids = {"install_global_mcp", "install_project_skill", "install_plugin", "install_marketplace", "install_heartbeat_template"}
     if any(action["id"] in install_ids for action in actions):
         actions.insert(
@@ -1104,11 +1224,13 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     workflow_like_sessions = 0
     written_sessions = 0
     skipped_sessions = 0
+    session_payloads: list[dict[str, Any]] = []
     for session_file in session_files:
         try:
             payload = json.loads(session_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        session_payloads.append(payload)
         total_sessions += 1
         status = payload.get("status")
         if status == "active":
@@ -1130,6 +1252,8 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     wrap_up_rate = round(ended_sessions / total_sessions, 3) if total_sessions else 0.0
     write_rate = round(written_sessions / ended_sessions, 3) if ended_sessions else 0.0
     workflow_adoption_rate = round(workflow_like_sessions / total_sessions, 3) if total_sessions else 0.0
+    lifecycle_signals = _codex_session_lifecycle_signals(session_payloads)
+    desktop_workflow_rate = round(lifecycle_signals["desktop_wrap_up_count"] / lifecycle_signals["desktop_task_start_count"], 3) if lifecycle_signals["desktop_task_start_count"] else 0.0
     runtime_ready = runtime_checks["command_path"]["status"] == "ok" and runtime_checks["stdio_handshake"]["status"] == "ok"
     diagnostics, actions = _codex_doctor_diagnostics(
         has_mcp=has_mcp,
@@ -1146,6 +1270,7 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
         workflow_like_sessions=workflow_like_sessions,
         wrap_up_rate=wrap_up_rate,
         workflow_adoption_rate=workflow_adoption_rate,
+        lifecycle_signals=lifecycle_signals,
     )
     integration_score = 0
     integration_score += 25 if has_mcp else 0
@@ -1196,6 +1321,14 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "wrap_up_rate": wrap_up_rate,
             "write_rate": write_rate,
             "workflow_adoption_rate": workflow_adoption_rate,
+            "desktop_workflow_rate": desktop_workflow_rate,
+            "desktop_task_start_count": lifecycle_signals["desktop_task_start_count"],
+            "desktop_wrap_up_count": lifecycle_signals["desktop_wrap_up_count"],
+            "desktop_auto_end_count": lifecycle_signals["desktop_auto_end_count"],
+            "thread_bound_sessions": lifecycle_signals["thread_bound_sessions"],
+            "stale_thread_bound_active": lifecycle_signals["stale_thread_bound_active"],
+            "desktop_workflow_ready": lifecycle_signals["desktop_workflow_ready"],
+            "desktop_health_judgment": lifecycle_signals["desktop_health_judgment"],
             "marketplace_ready": marketplace_path.exists(),
             "heartbeat_template_ready": heartbeat_path.exists(),
             "approval_locations_count": len(approval_locations),
@@ -1222,6 +1355,11 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "workflow_like_sessions": workflow_like_sessions,
             "written_sessions": written_sessions,
             "skipped_sessions": skipped_sessions,
+            "workflow_lifecycle_events": lifecycle_signals["workflow_lifecycle_events"],
+            "thread_bound_sessions": lifecycle_signals["thread_bound_sessions"],
+            "desktop_task_start_count": lifecycle_signals["desktop_task_start_count"],
+            "desktop_wrap_up_count": lifecycle_signals["desktop_wrap_up_count"],
+            "desktop_auto_end_count": lifecycle_signals["desktop_auto_end_count"],
         },
         "diagnostics": diagnostics,
         "actions": actions,
