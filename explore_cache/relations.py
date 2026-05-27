@@ -6,6 +6,7 @@ that may conflict, duplicate, or supersede each other, and store verdicts.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -286,32 +287,56 @@ class RelationStore:
         index_data = cache._load_index()
         chunks = list(index_data.chunks.values())
         candidates: list[dict[str, Any]] = []
-        inserted = 0
         rel_index = self._load_index()
 
         for i, chunk_a in enumerate(chunks):
             for chunk_b in chunks[i + 1:]:
-                if inserted >= max_insert:
-                    break
-                score = self._candidate_score(chunk_a, chunk_b)
-                if score < 0.3:
+                assessment = self._candidate_assessment(chunk_a, chunk_b)
+                score = float(assessment["score"])
+                if score < 0.45:
                     continue
                 relation_id = self._find_existing_relation_id(rel_index, chunk_a.id, chunk_b.id)
-                candidates.append({
-                    "source_id": chunk_a.id,
-                    "target_id": chunk_b.id,
-                    "score": round(score, 3),
-                    "reason": self._candidate_reason(chunk_a, chunk_b, score),
-                    "relation_id": relation_id,
-                })
-                if apply and not relation_id:
-                    self.add_relation(
-                        chunk_a.id,
-                        chunk_b.id,
-                        reason=self._candidate_reason(chunk_a, chunk_b, score),
-                    )
-                    inserted += 1
-        return candidates
+                candidates.append(
+                    {
+                        "source_id": chunk_a.id,
+                        "target_id": chunk_b.id,
+                        "score": round(score, 3),
+                        "reason": assessment["reason"],
+                        "relation_id": relation_id,
+                        "suggested_relation": assessment["suggested_relation"],
+                        "evidence": assessment["evidence"],
+                    }
+                )
+        candidates.sort(
+            key=lambda item: (
+                item["relation_id"] is not None,
+                -float(item["score"]),
+                item["suggested_relation"],
+                item["source_id"],
+                item["target_id"],
+            )
+        )
+        limited = candidates[:max_insert]
+        if apply:
+            for candidate in limited:
+                if candidate.get("relation_id"):
+                    continue
+                rel = self.add_relation(
+                    candidate["source_id"],
+                    candidate["target_id"],
+                    reason=candidate.get("reason"),
+                    evidence=json.dumps(
+                        {
+                            "source": "relation_scan",
+                            "suggested_relation": candidate.get("suggested_relation"),
+                            "evidence": candidate.get("evidence", {}),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    confidence=float(candidate.get("score", 0.0) or 0.0),
+                )
+                candidate["relation_id"] = rel.id
+        return limited
 
     def _find_existing_relation_id(
         self,
@@ -339,37 +364,150 @@ class RelationStore:
         """Score how likely two chunks are related/conflicting.
 
         Combines file overlap, tag overlap, and recency signals.
-        Score ranges 0.0–1.0, higher = more likely related.
+        Score ranges 0.0-1.0, higher = more likely related.
         """
-        score = 0.0
+        return float(self._candidate_assessment(a, b)["score"])
+
+    def _candidate_assessment(self, a: ChunkRecord, b: ChunkRecord) -> dict[str, Any]:
         files_a = set(a.files)
         files_b = set(b.files)
-        tags_a = set(a.tags)
-        tags_b = set(b.tags)
+        tags_a = self._quality_tags(a)
+        tags_b = self._quality_tags(b)
 
-        file_overlap = len(files_a & files_b) / max(1, min(len(files_a), len(files_b)))
-        score += file_overlap * 0.5
+        shared_files = sorted(files_a & files_b)
+        shared_dirs = sorted(set(a.dirs) & set(b.dirs))
+        shared_tags = sorted(tags_a & tags_b)
+        file_overlap = len(shared_files) / max(1, min(len(files_a), len(files_b)))
+        tag_overlap = len(shared_tags) / max(1, min(len(tags_a), len(tags_b)))
+        dir_overlap = len(shared_dirs) / max(1, min(len(a.dirs), len(b.dirs)))
+        summary_similarity = self._summary_similarity(a, b)
+        exact_file_set = bool(files_a and files_a == files_b)
+        conflict_signal = self._conflict_signal(a) and self._conflict_signal(b)
+        supersedes_signal = self._supersedes_signal(a, b)
 
-        tag_overlap = len(tags_a & tags_b) / max(1, min(len(tags_a), len(tags_b)))
-        score += tag_overlap * 0.3
+        score = 0.0
+        score += file_overlap * 0.42
+        score += tag_overlap * 0.22
+        score += dir_overlap * 0.12
+        score += summary_similarity * 0.24
+        if exact_file_set:
+            score += 0.12
+        if conflict_signal:
+            score += 0.08
+        if supersedes_signal:
+            score += 0.06
+        score = min(score, 1.0)
 
-        dir_overlap = len(set(a.dirs) & set(b.dirs)) / max(1, min(len(a.dirs), len(b.dirs)))
-        score += dir_overlap * 0.2
+        suggested_relation = RELATION_RELATED
+        if exact_file_set and (summary_similarity >= 0.65 or tag_overlap >= 0.75):
+            suggested_relation = RELATION_DUPLICATE
+        elif conflict_signal and file_overlap > 0:
+            suggested_relation = RELATION_CONFLICTS
+        elif supersedes_signal and file_overlap >= 0.5:
+            suggested_relation = RELATION_SUPERSEDES
 
-        return min(score, 1.0)
+        evidence = {
+            "shared_files": shared_files[:5],
+            "shared_dirs": shared_dirs[:5],
+            "shared_tags": shared_tags[:5],
+            "file_overlap": round(file_overlap, 3),
+            "tag_overlap": round(tag_overlap, 3),
+            "dir_overlap": round(dir_overlap, 3),
+            "summary_similarity": round(summary_similarity, 3),
+            "exact_file_set": exact_file_set,
+        }
+        if conflict_signal:
+            evidence["conflict_signal"] = True
+        if supersedes_signal:
+            evidence["supersedes_signal"] = True
+        return {
+            "score": score,
+            "suggested_relation": suggested_relation,
+            "reason": self._candidate_reason(a, b, score, evidence, suggested_relation),
+            "evidence": evidence,
+        }
 
     def _candidate_reason(
-        self, a: ChunkRecord, b: ChunkRecord, score: float
+        self,
+        a: ChunkRecord,
+        b: ChunkRecord,
+        score: float,
+        evidence: dict[str, Any] | None = None,
+        suggested_relation: str | None = None,
     ) -> str:
-        files_a = set(a.files)
-        files_b = set(b.files)
-        overlap = files_a & files_b
-        if overlap:
-            return f"shared files: {', '.join(sorted(overlap)[:3])}"
-        dir_overlap = set(a.dirs) & set(b.dirs)
-        if dir_overlap:
-            return f"shared dirs: {', '.join(sorted(dir_overlap)[:3])}"
-        tag_overlap = set(a.tags) & set(b.dirs)
-        if tag_overlap:
-            return f"shared tags: {', '.join(sorted(tag_overlap)[:3])}"
-        return f"score={score:.2f}"
+        evidence = evidence or self._candidate_assessment(a, b)["evidence"]
+        parts: list[str] = []
+        if evidence.get("shared_files"):
+            parts.append(f"shared files: {', '.join(evidence['shared_files'][:3])}")
+        if evidence.get("shared_tags"):
+            parts.append(f"shared tags: {', '.join(evidence['shared_tags'][:3])}")
+        if evidence.get("summary_similarity", 0.0) >= 0.45:
+            parts.append(f"similar leaf summaries: {evidence['summary_similarity']:.2f}")
+        if evidence.get("shared_dirs") and not parts:
+            parts.append(f"shared dirs: {', '.join(evidence['shared_dirs'][:3])}")
+        relation = suggested_relation or RELATION_RELATED
+        parts.append(f"suggested={relation}")
+        parts.append(f"score={score:.2f}")
+        return "; ".join(parts)
+
+    def _quality_tags(self, chunk: ChunkRecord) -> set[str]:
+        noise = {
+            "a",
+            "an",
+            "and",
+            "are",
+            "as",
+            "at",
+            "be",
+            "by",
+            "for",
+            "from",
+            "in",
+            "is",
+            "of",
+            "on",
+            "or",
+            "the",
+            "to",
+        }
+        return {tag.lower() for tag in chunk.tags if len(tag) > 2 and tag.lower() not in noise}
+
+    def _summary_similarity(self, a: ChunkRecord, b: ChunkRecord) -> float:
+        tokens_a = self._chunk_text_tokens(a)
+        tokens_b = self._chunk_text_tokens(b)
+        if not tokens_a or not tokens_b:
+            return 0.0
+        return len(tokens_a & tokens_b) / max(1, len(tokens_a | tokens_b))
+
+    def _chunk_text_tokens(self, chunk: ChunkRecord) -> set[str]:
+        texts: list[str] = []
+        for leaf in getattr(chunk, "leaves", []):
+            texts.extend([leaf.title or "", leaf.summary or ""])
+        texts.extend(getattr(chunk, "tags", []))
+        stop = {"and", "the", "for", "with", "from", "this", "that", "into", "was", "were"}
+        return {
+            token
+            for token in re.findall(r"[A-Za-z0-9_]{3,}", " ".join(texts).lower())
+            if token not in stop
+        }
+
+    def _conflict_signal(self, chunk: ChunkRecord) -> bool:
+        text = " ".join(
+            [getattr(chunk, "id", ""), *getattr(chunk, "tags", [])]
+            + [leaf.summary or "" for leaf in getattr(chunk, "leaves", [])]
+            + [leaf.title or "" for leaf in getattr(chunk, "leaves", [])]
+        ).lower()
+        return any(token in text for token in ("conflict", "contradict", "deprecated", "revert", "instead"))
+
+    def _supersedes_signal(self, a: ChunkRecord, b: ChunkRecord) -> bool:
+        leaves = list(getattr(a, "leaves", [])) + list(getattr(b, "leaves", []))
+        text = " ".join(
+            [*getattr(a, "tags", []), *getattr(b, "tags", [])]
+            + [leaf.summary or "" for leaf in leaves]
+            + [leaf.title or "" for leaf in leaves]
+        ).lower()
+        if any(token in text for token in ("supersede", "replace", "replaces", "newer", "obsolete")):
+            return True
+        updated_a = getattr(a, "updated_at", None)
+        updated_b = getattr(b, "updated_at", None)
+        return bool(updated_a and updated_b and updated_a[:10] != updated_b[:10])

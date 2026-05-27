@@ -64,7 +64,7 @@ file/module leaves 会挂载 compact graph-aware evidence：leaf metadata 中保
 
 `report` / `stats` 共享 observability 与 effectiveness payload。完整 report 汇总 auto-read 命中率、read_plan confidence、auto-write 决策与 graph-aware 写入统计、leaf quality、graph health、relations、session health，以及 effectiveness：read_plan 推荐/采纳估算、重复读文件、saved token 估算质量、auto-write skip 原因和 cache trust；stats 只暴露紧凑摘要。MCP 同样提供 `stats` / `report`，方便 agent 在不打开 viewer 的情况下读取诊断结果。
 
-`quality plan` 在 observability 基础上生成维护建议；`quality apply` 只执行低风险动作：刷新指定 code graph、创建 pending relation。duplicate leaf、stale chunk、session cleanup 和 relation verdict 都只给建议，不自动删除、合并或裁决。
+`quality plan` 在 observability 基础上生成维护建议；relation candidates 会先排序、限额、附带 suggested relation 与 evidence，减少宽泛 shared tag/dir 噪音。`quality apply` 只执行低风险动作：刷新指定 code graph、创建 pending relation、生成 session cleanup preview。duplicate leaf、stale chunk、真实 session 清理和 relation verdict 都只给建议，不自动删除、合并、清理或裁决。
 
 `explore-cache viewer` 是标准库实现的本地只读调试入口，默认绑定 `127.0.0.1:37777`。它展示 observability/effectiveness cards、quality actions、status、chunks、sessions 和 relations，并提供 `/api/report`、`/api/effectiveness`、`/api/quality`、`/api/graph`、`/api/actions`。Viewer 不作为默认后台服务，也不修改缓存数据。
 

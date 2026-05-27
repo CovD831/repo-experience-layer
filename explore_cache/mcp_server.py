@@ -648,7 +648,7 @@ class ExploreCacheMCPServer:
             },
             {
                 "name": "quality-apply",
-                "description": "Apply explicitly requested low-risk quality actions.",
+                "description": "Apply explicitly requested low-risk quality actions, including graph refresh, pending relation creation, and session cleanup preview.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

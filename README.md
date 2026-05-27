@@ -49,7 +49,7 @@ explore-cache write --project /path/to/repo \
 - **Git sync**：通过压缩 JSONL + manifest 在机器间导出、导入缓存。
 - **可观测性报告**：`report` / `stats` 汇总 auto-read、auto-write、leaf quality、graph health、relations 和 session health。
 - **效果评估**：`report` / `stats` 暴露 effectiveness，估算 read_plan 可采纳率、重复读减少、saved token 质量和当前缓存可信度。
-- **质量维护建议**：`quality plan` 生成可执行维护建议，`quality apply` 只执行 graph refresh 和 pending relation creation 等低风险动作。
+- **质量维护建议**：`quality plan` 生成更精确的 graph refresh、relation、stale chunk、session cleanup 建议；`quality apply` 只执行 graph refresh、pending relation creation 和 session cleanup preview 等低风险动作。
 - **只读 Viewer**：手动启动本地 viewer 查看 observability cards、status、chunks、sessions、relations。
 - **文档 freshness**：`explore-cache docs check` 检查 agent 入口、manifest 和关键安装文档是否同步。
 
@@ -101,7 +101,7 @@ explore-cache viewer --project . --host 127.0.0.1 --port 37777
 
 # 质量维护建议
 explore-cache quality plan --project . --format json
-explore-cache quality apply --project . --kinds graph_refresh,relation_suggestions --format json
+explore-cache quality apply --project . --kinds graph_refresh,relation_suggestions,session_cleanup --format json
 
 # 冲突检测
 explore-cache conflicts scan --project . --apply

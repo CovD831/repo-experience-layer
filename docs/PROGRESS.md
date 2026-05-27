@@ -47,5 +47,8 @@
   - [x] report/stats 增加 effectiveness summary，覆盖 read_plan 推荐/采纳估算、重复读、saved token 估算质量、auto-write skip 和缓存可信度
   - [x] verify scenarios 增加 cold-start、warm-cache、stale-graph、codex-desktop
   - [x] viewer 增加 `/api/effectiveness` 和 cache trust 展示
-- [ ] Big Update 10: Cache Quality Governance
+- [x] Big Update 10: Cache Quality Governance
+  - [x] relation candidates 增加排序、限额、suggested_relation 和 evidence，降低候选堆积
+  - [x] stale chunk review 保持人工裁决，session cleanup 只生成 preview
+  - [x] quality apply 默认只执行 graph refresh、pending relation creation 和 session cleanup preview
 - [ ] Big Update 11: Cross-Repo / Reference Context

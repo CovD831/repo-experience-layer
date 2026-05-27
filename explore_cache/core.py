@@ -1519,19 +1519,25 @@ class ExploreCache:
         max_actions: int = 50,
         output_format: str = "json",
     ) -> str:
-        requested_kinds = kinds or ["graph_refresh", "relation_suggestions"]
-        plan = json.loads(self.quality_plan(max_actions=max_actions, output_format="json"))
+        requested_kinds = kinds or ["graph_refresh", "relation_suggestions", "session_cleanup"]
+        plan_limit = max_actions if kinds is None else max(max_actions * 10, 500)
+        plan = json.loads(self.quality_plan(max_actions=plan_limit, output_format="json"))
         results: list[dict[str, Any]] = []
         applied = 0
+        previewed = 0
         skipped = 0
         failed = 0
         for action in plan.get("actions", []):
             if action.get("kind") not in requested_kinds:
                 continue
+            if len(results) >= max_actions:
+                break
             result = self._apply_quality_action(action)
             results.append(result)
             if result["status"] == "applied":
                 applied += 1
+            elif result["status"] == "previewed":
+                previewed += 1
             elif result["status"] == "failed":
                 failed += 1
             else:
@@ -1541,6 +1547,7 @@ class ExploreCache:
             "requested_kinds": requested_kinds,
             "max_actions": max_actions,
             "applied": applied,
+            "previewed": previewed,
             "skipped": skipped,
             "failed": failed,
             "results": results,
@@ -1551,6 +1558,7 @@ class ExploreCache:
             f"project: {payload['project']}",
             f"requested_kinds: {','.join(requested_kinds)}",
             f"applied: {applied}",
+            f"previewed: {previewed}",
             f"skipped: {skipped}",
             f"failed: {failed}",
             "results:",
@@ -1568,6 +1576,8 @@ class ExploreCache:
                 return self._apply_quality_graph_refresh(action)
             if kind == "relation_suggestions":
                 return self._apply_quality_relation_suggestion(action)
+            if kind == "session_cleanup":
+                return self._apply_quality_session_cleanup_preview(action)
             return self._quality_apply_result(action, "skipped", "manual_review_required")
         except Exception as exc:
             return self._quality_apply_result(action, "failed", type(exc).__name__)
@@ -1611,10 +1621,37 @@ class ExploreCache:
             source_id,
             target_id,
             reason=action.get("reason"),
-            evidence=json.dumps({"source": "quality_apply", "action_id": action.get("id")}),
+            evidence=json.dumps(
+                {
+                    "source": "quality_apply",
+                    "action_id": action.get("id"),
+                    "suggested_relation": (action.get("metadata") or {}).get("suggested_relation"),
+                    "evidence": (action.get("metadata") or {}).get("evidence", {}),
+                },
+                ensure_ascii=False,
+            ),
             confidence=float((action.get("metadata") or {}).get("score", 0.0) or 0.0),
         )
         return self._quality_apply_result(action, "applied", "pending_relation_created", {"relation_id": rel.id})
+
+    def _apply_quality_session_cleanup_preview(self, action: dict[str, Any]) -> dict[str, Any]:
+        metadata = action.get("metadata") or {}
+        session_id = metadata.get("session_id")
+        if not session_id:
+            return self._quality_apply_result(action, "skipped", "missing_session_id")
+        return self._quality_apply_result(
+            action,
+            "previewed",
+            "session_cleanup_preview",
+            {
+                "session_id": session_id,
+                "age_seconds": metadata.get("age_seconds"),
+                "status": metadata.get("status"),
+                "would_prune": bool(metadata.get("would_prune")),
+                "would_end": bool(metadata.get("would_end")),
+                "mutated": False,
+            },
+        )
 
     def _quality_apply_result(
         self,
@@ -1670,16 +1707,21 @@ class ExploreCache:
             if candidate.get("relation_id"):
                 continue
             score = float(candidate.get("score", 0.0) or 0.0)
+            suggested_relation = str(candidate.get("suggested_relation") or "related")
             actions.append(
                 self._quality_action(
                     "relation_suggestions",
                     "high" if score >= 0.75 else "medium",
-                    f"Create pending relation for {candidate.get('source_id')} ↔ {candidate.get('target_id')}",
+                    f"Create pending {suggested_relation} review for {candidate.get('source_id')} ↔ {candidate.get('target_id')}",
                     str(candidate.get("reason") or "Potentially related chunks."),
                     chunks=[candidate.get("source_id"), candidate.get("target_id")],
                     apply_supported=True,
                     command="explore-cache quality apply --kinds relation_suggestions",
-                    metadata={"score": score},
+                    metadata={
+                        "score": score,
+                        "suggested_relation": suggested_relation,
+                        "evidence": candidate.get("evidence", {}),
+                    },
                 )
             )
         for duplicate in leaf_quality.get("duplicate_signatures", [])[:20]:
@@ -1720,10 +1762,16 @@ class ExploreCache:
                         "session_cleanup",
                         "medium",
                         f"Review stale active session {session.session_id}",
-                        "Session has been active for more than 24 hours.",
-                        apply_supported=False,
-                        command="explore-cache maintenance --prune-sessions --apply",
-                        metadata={"session_id": session.session_id, "age_seconds": int(age)},
+                        "Session has been active for more than 24 hours; quality apply can preview cleanup only.",
+                        apply_supported=True,
+                        command="explore-cache quality apply --kinds session_cleanup",
+                        metadata={
+                            "session_id": session.session_id,
+                            "age_seconds": int(age),
+                            "status": session.status,
+                            "would_end": True,
+                            "would_prune": False,
+                        },
                     )
                 )
             elif session.status == "ended" and age > 86400:
@@ -1732,10 +1780,16 @@ class ExploreCache:
                         "session_cleanup",
                         "low",
                         f"Prune old ended session {session.session_id}",
-                        "Ended session is older than 24 hours.",
-                        apply_supported=False,
-                        command="explore-cache maintenance --prune-sessions --apply",
-                        metadata={"session_id": session.session_id, "age_seconds": int(age)},
+                        "Ended session is older than 24 hours; quality apply can preview pruning only.",
+                        apply_supported=True,
+                        command="explore-cache quality apply --kinds session_cleanup",
+                        metadata={
+                            "session_id": session.session_id,
+                            "age_seconds": int(age),
+                            "status": session.status,
+                            "would_end": False,
+                            "would_prune": True,
+                        },
                     )
                 )
         severity_order = {"high": 0, "medium": 1, "low": 2}

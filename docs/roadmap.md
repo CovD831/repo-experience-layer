@@ -83,9 +83,9 @@ Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到
 
 ### Big Update 10：Cache Quality Governance
 
-- 改进 relation candidates，让 duplicate / related / supersedes / conflicts 建议更少更准。
-- 增加 stale chunk review 工作流，但继续保持手动裁决。
-- `quality apply` 仍只执行低风险动作：graph refresh、pending relation creation、session cleanup preview。
+- [x] 改进 relation candidates，让 duplicate / related / supersedes / conflicts 建议更少更准。
+- [x] 增加 stale chunk review 工作流，但继续保持手动裁决。
+- [x] `quality apply` 仍只执行低风险动作：graph refresh、pending relation creation、session cleanup preview。
 - 验收：质量维护能批量降噪，但不自动删除重要记忆、不替 agent 做判断。
 
 ### Big Update 11：Cross-Repo / Reference Context

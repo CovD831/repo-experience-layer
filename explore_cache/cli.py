@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     qp.add_argument("--format", choices=["json", "text"], default="json")
     qp = quality_sub.add_parser("apply")
     qp.add_argument("--project", default=".")
-    qp.add_argument("--kinds", default="graph_refresh,relation_suggestions")
+    qp.add_argument("--kinds", default="graph_refresh,relation_suggestions,session_cleanup")
     qp.add_argument("--max-actions", type=int, default=50)
     qp.add_argument("--format", choices=["json", "text"], default="json")
 

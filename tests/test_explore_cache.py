@@ -303,7 +303,15 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("graph_refresh", kinds)
             self.assertIn("relation_suggestions", kinds)
             self.assertIn("duplicate_leaf_review", kinds)
+            relation_actions = [action for action in plan["actions"] if action["kind"] == "relation_suggestions"]
+            self.assertTrue(relation_actions)
+            self.assertIn("suggested_relation", relation_actions[0]["metadata"])
+            self.assertIn("evidence", relation_actions[0]["metadata"])
             self.assertGreaterEqual(plan["summary"]["apply_supported"], 2)
+            candidates = cache.detect_candidates(max_insert=1, apply=False)
+            self.assertEqual(len(candidates), 1)
+            self.assertIn("suggested_relation", candidates[0])
+            self.assertIn("evidence", candidates[0])
             report = json.loads(cache.report("json"))
             self.assertIn("quality_actions_summary", report["observability"])
             self.assertGreaterEqual(report["observability"]["quality_actions_summary"]["total"], 1)
@@ -358,6 +366,30 @@ class ExploreCacheTests(unittest.TestCase):
             result = cache._apply_quality_action(action)
             self.assertEqual(result["status"], "skipped")
             self.assertEqual(result["reason"], "manual_review_required")
+
+    def test_quality_apply_previews_session_cleanup_without_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = ExploreCache(tmp)
+            cache.init()
+            session = cache.start_session("stale session cleanup preview")
+            session.updated_at = "2026-01-01T00:00:00Z"
+            session.created_at = "2026-01-01T00:00:00Z"
+            cache._save_session(session)
+
+            plan = json.loads(cache.quality_plan(output_format="json"))
+            cleanup = [action for action in plan["actions"] if action["kind"] == "session_cleanup"]
+            self.assertTrue(cleanup)
+            self.assertTrue(cleanup[0]["apply_supported"])
+            self.assertTrue(cleanup[0]["metadata"]["would_end"])
+
+            applied = json.loads(cache.quality_apply(kinds=["session_cleanup"], output_format="json"))
+            self.assertEqual(applied["applied"], 0)
+            self.assertGreaterEqual(applied["previewed"], 1)
+            self.assertEqual(applied["failed"], 0)
+            result = applied["results"][0]
+            self.assertEqual(result["status"], "previewed")
+            self.assertFalse(result["metadata"]["mutated"])
+            self.assertEqual(cache._load_session(session.session_id).status, "active")
 
     def test_maintenance_reports_and_removes_missing_chunks(self):
         with tempfile.TemporaryDirectory() as tmp:
