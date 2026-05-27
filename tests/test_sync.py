@@ -145,6 +145,15 @@ class TestImport:
             )
             assert result["imported"] >= 1
             assert result["source_counts"]["reference:reference_repos/auth-lib"] >= 1
+            assert result["source_summary"] == {
+                "source_kind": "reference",
+                "source_root": "reference_repos/auth-lib",
+                "imported_chunks": result["imported"],
+                "skipped_chunks": result["skipped"],
+                "conflicts": 0,
+            }
+            assert "--source-kind reference" in result["import_command"]
+            assert "--source-root reference_repos/auth-lib" in result["import_command"]
 
             imported_chunks = cache_b._load_index().chunks
             assert imported_chunks
@@ -161,6 +170,15 @@ class TestImport:
             ]
             status = cache_b.sync_status()
             assert status["source_counts"]["reference:reference_repos/auth-lib"] >= 1
+            assert status["reference_sources"][0]["source_root"] == "reference_repos/auth-lib"
+            assert status["reference_sources"][0]["imported_chunks"] >= 1
+            assert status["reference_sources"][0]["import_command"].startswith("explore-cache sync import")
+            assert status["import_commands"]
+
+            report = json.loads(cache_b.report("json"))
+            source_summary = report["observability"]["source_summary"]
+            assert source_summary["reference_source_roots"] == 1
+            assert source_summary["reference_sources"][0]["source_root"] == "reference_repos/auth-lib"
 
             reference_lookup = json.loads(
                 cache_b.lookup(
@@ -214,7 +232,11 @@ class TestImport:
             result = cache.sync.import_chunks(import_target / "sync")
             assert result["imported"] == 0
             assert result["conflicts"]
+            assert result["conflict_count"] == 1
             assert chunk_file.read_text(encoding="utf-8").endswith("local edit\n")
+            status = cache.sync_status()
+            assert status["conflict_count"] == 1
+            assert status["recent_conflicts"][0]["reason"] == "target_chunk_path_differs"
 
 
 class TestSyncStatus:

@@ -74,13 +74,22 @@ class Manifest:
 class SyncedChunks:
     imported_ids: set[str] = field(default_factory=set)
     sources: dict[str, dict[str, Any]] = field(default_factory=dict)
+    conflicts: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"imported_ids": sorted(self.imported_ids), "sources": self.sources}
+        return {
+            "imported_ids": sorted(self.imported_ids),
+            "sources": self.sources,
+            "conflicts": self.conflicts,
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SyncedChunks":
-        return cls(imported_ids=set(data.get("imported_ids", [])), sources=dict(data.get("sources", {})))
+        return cls(
+            imported_ids=set(data.get("imported_ids", [])),
+            sources=dict(data.get("sources", {})),
+            conflicts=list(data.get("conflicts", [])),
+        )
 
 
 def chunk_id_for(content: str) -> str:
@@ -121,6 +130,48 @@ class SyncManager:
     def _save_synced(self, synced: SyncedChunks) -> None:
         self._ensure_dirs()
         atomic_write_json(self.synced_path, synced.to_dict())
+
+    def _import_command(self, source_dir: Path, source_kind: str, source_root: str) -> str:
+        return (
+            "explore-cache sync import --project . "
+            f"--source-dir {source_dir.as_posix()} "
+            f"--source-kind {source_kind} --source-root {source_root}"
+        )
+
+    def _source_summaries(self, sources: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        summaries: dict[tuple[str, str], dict[str, Any]] = {}
+        for source in sources.values():
+            source_kind = str(source.get("source_kind") or "unknown")
+            source_root = str(source.get("source_root") or ".")
+            key = (source_kind, source_root)
+            summary = summaries.setdefault(
+                key,
+                {
+                    "source_kind": source_kind,
+                    "source_root": source_root,
+                    "imported_chunks": 0,
+                    "original_sources": {},
+                    "last_import_source_dir": source.get("import_source_dir"),
+                },
+            )
+            summary["imported_chunks"] += 1
+            original_key = f"{source.get('original_source_kind', 'unknown')}:{source.get('original_source_root', '.')}"
+            summary["original_sources"][original_key] = summary["original_sources"].get(original_key, 0) + 1
+            if source.get("import_source_dir"):
+                summary["last_import_source_dir"] = source.get("import_source_dir")
+        result = list(summaries.values())
+        for item in result:
+            item["original_sources"] = [
+                {"source": key, "chunks": count}
+                for key, count in sorted(item["original_sources"].items())
+            ]
+            if item.get("last_import_source_dir"):
+                item["import_command"] = self._import_command(
+                    Path(str(item["last_import_source_dir"])),
+                    str(item["source_kind"]),
+                    str(item["source_root"]),
+                )
+        return sorted(result, key=lambda item: (item["source_kind"], item["source_root"]))
 
     def _load_index(self) -> IndexData:
         if not self.index_path.exists():
@@ -248,6 +299,7 @@ class SyncManager:
         skipped = 0
         conflicts: list[dict[str, Any]] = []
         source_counts: dict[str, int] = {}
+        import_command = self._import_command(sync_source_dir, resolved_source_kind, resolved_source_root)
         index = self._load_index()
         for entry in source_manifest.chunks:
             if entry.id in synced.imported_ids:
@@ -285,13 +337,17 @@ class SyncManager:
 
             if content:
                 if chunk_path.exists() and chunk_path.read_text(encoding="utf-8") != content:
-                    conflicts.append(
-                        {
-                            "content_id": entry.id,
-                            "path": str(chunk_path),
-                            "reason": "target_chunk_path_differs",
-                        }
-                    )
+                    conflict = {
+                        "content_id": entry.id,
+                        "path": str(chunk_path),
+                        "reason": "target_chunk_path_differs",
+                        "source_kind": resolved_source_kind,
+                        "source_root": resolved_source_root,
+                        "import_source_dir": str(sync_source_dir),
+                        "detected_at": iso_now(),
+                    }
+                    conflicts.append(conflict)
+                    synced.conflicts.append(conflict)
                     skipped += 1
                     continue
                 chunk_path.parent.mkdir(parents=True, exist_ok=True)
@@ -308,6 +364,8 @@ class SyncManager:
                 "original_source_kind": metadata.get("source_kind", entry.source_kind),
                 "original_source_root": metadata.get("source_root", entry.source_root),
                 "chunk_id": chunk_data.get("id"),
+                "import_source_dir": str(sync_source_dir),
+                "imported_at": iso_now(),
             }
             imported += 1
 
@@ -320,7 +378,16 @@ class SyncManager:
             "skipped": skipped,
             "total_available": len(source_manifest.chunks),
             "conflicts": conflicts,
+            "conflict_count": len(conflicts),
             "source_counts": source_counts,
+            "source_summary": {
+                "source_kind": resolved_source_kind,
+                "source_root": resolved_source_root,
+                "imported_chunks": imported,
+                "skipped_chunks": skipped,
+                "conflicts": len(conflicts),
+            },
+            "import_command": import_command,
         }
 
     def status(self) -> dict[str, Any]:
@@ -331,10 +398,22 @@ class SyncManager:
         for source in synced.sources.values():
             key = f"{source.get('source_kind', 'unknown')}:{source.get('source_root', '.')}"
             source_counts[key] = source_counts.get(key, 0) + 1
+        sources = self._source_summaries(synced.sources)
+        reference_sources = [source for source in sources if source["source_kind"] == "reference"]
+        exported_sources: dict[str, int] = {}
+        for entry in manifest.chunks:
+            key = f"{entry.source_kind}:{entry.source_root}"
+            exported_sources[key] = exported_sources.get(key, 0) + 1
         return {
             "exported_chunks": len(manifest.chunks),
             "imported_chunks": len(synced.imported_ids),
             "source_counts": source_counts,
+            "sources": sources,
+            "reference_sources": reference_sources,
+            "exported_source_counts": exported_sources,
+            "recent_conflicts": synced.conflicts[-10:],
+            "conflict_count": len(synced.conflicts),
+            "import_commands": [source["import_command"] for source in sources if source.get("import_command")],
             "manifest_exists": self.manifest_path.exists(),
             "sync_dir_exists": self.sync_dir.exists(),
         }

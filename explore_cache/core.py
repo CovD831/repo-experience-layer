@@ -1065,6 +1065,7 @@ class ExploreCache:
             "graph_missing_files": observability["graph_health"]["missing_files"],
             "desktop_health_judgment": observability["session_health"].get("desktop_health_judgment"),
             "desktop_workflow_ready": observability["session_health"].get("desktop_workflow_ready"),
+            "reference_source_roots": observability["source_summary"].get("reference_source_roots"),
             "top_warnings": observability["top_warnings"],
         }
         payload["effectiveness_summary"] = effectiveness["summary"]
@@ -1237,6 +1238,7 @@ class ExploreCache:
         auto_read = self._observability_auto_read(sessions)
         auto_write = self._observability_auto_write(sessions)
         leaf_quality = self._observability_leaf_quality(index)
+        source_summary = self._observability_source_summary(index)
         graph_health = self._observability_graph_health(index, sessions)
         duplicate_groups = duplicate_groups if duplicate_groups is not None else self._observability_duplicate_groups(index)
         relation_stats = self.conflict_stats()
@@ -1274,16 +1276,71 @@ class ExploreCache:
                 "graph_missing_files": graph_health["missing_files"],
                 "desktop_health_judgment": session_health.get("desktop_health_judgment"),
                 "desktop_workflow_ready": session_health.get("desktop_workflow_ready"),
+                "reference_source_roots": source_summary["reference_source_roots"],
                 "warnings": len(top_warnings),
             },
             "quality_actions_summary": self._quality_actions_summary(quality_actions),
             "auto_read": auto_read,
             "auto_write": auto_write,
             "leaf_quality": leaf_quality,
+            "source_summary": source_summary,
             "graph_health": graph_health,
             "relations_quality": relations_quality,
             "session_health": session_health,
             "top_warnings": top_warnings,
+        }
+
+    def _observability_source_summary(self, index: IndexData) -> dict[str, Any]:
+        sources: dict[tuple[str, str], dict[str, Any]] = {}
+        for chunk in index.chunks.values():
+            scopes = self._chunk_source_scopes(chunk)
+            for scope in scopes:
+                key = (scope["source_kind"], scope["source_root"])
+                summary = sources.setdefault(
+                    key,
+                    {
+                        "source_kind": scope["source_kind"],
+                        "source_root": scope["source_root"],
+                        "chunks": 0,
+                        "leaves": 0,
+                        "files": set(),
+                    },
+                )
+                summary["chunks"] += 1
+                summary["files"].update(chunk.files)
+            for leaf in chunk.leaves:
+                key = (leaf.source_kind or "workspace", leaf.source_root or ".")
+                summary = sources.setdefault(
+                    key,
+                    {
+                        "source_kind": key[0],
+                        "source_root": key[1],
+                        "chunks": 0,
+                        "leaves": 0,
+                        "files": set(),
+                    },
+                )
+                summary["leaves"] += 1
+                summary["files"].update(leaf.files)
+        source_roots: list[dict[str, Any]] = []
+        for item in sources.values():
+            files = sorted(str(file) for file in item["files"] if file)
+            source_roots.append(
+                {
+                    "source_kind": item["source_kind"],
+                    "source_root": item["source_root"],
+                    "chunks": item["chunks"],
+                    "leaves": item["leaves"],
+                    "files": files[:10],
+                    "file_count": len(files),
+                }
+            )
+        source_roots.sort(key=lambda item: (item["source_kind"], item["source_root"]))
+        return {
+            "source_roots": source_roots,
+            "reference_sources": [item for item in source_roots if item["source_kind"] == "reference"],
+            "reference_source_roots": len([item for item in source_roots if item["source_kind"] == "reference"]),
+            "workspace_source_roots": len([item for item in source_roots if item["source_kind"] == "workspace"]),
         }
 
     def _effectiveness_report(

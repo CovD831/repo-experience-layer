@@ -63,6 +63,9 @@
   - [x] `observe_and_maybe_write` 记录 `workflow_lifecycle`，覆盖 task_start / observe / wrap_up / auto_end
   - [x] report/session health 展示 Desktop lifecycle judgment、thread-bound sessions、binding create/reuse/reset 统计
   - [x] doctor 增加 `desktop_lifecycle` diagnostics/action，能指出 stale thread session 或 wrap-up 漏收
-- [ ] Big Update 14: Reference Context UX
+- [x] Big Update 14: Reference Context UX
+  - [x] sync import/status 展示 source summary、reference sources、recent conflicts 和可复制 import command
+  - [x] report observability 增加 source_summary，统计 workspace/reference source roots、chunks、leaves、files
+  - [x] viewer 增加 Source Roots、Sync、Recent sync conflicts 和 `/api/sync`
 - [ ] Big Update 15: Auditability & Change Ledger
 - [ ] Big Update 16: Scale & Performance Guardrails

@@ -26,6 +26,8 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
         return _json(_observability_payload(cache)["graph_health"]), "application/json; charset=utf-8", 200
     if route == "/api/actions":
         return cache.quality_plan(output_format="json"), "application/json; charset=utf-8", 200
+    if route == "/api/sync":
+        return _json(cache.sync_status()), "application/json; charset=utf-8", 200
     if route == "/api/chunks":
         return _json(_chunk_list(cache)), "application/json; charset=utf-8", 200
     if route.startswith("/api/chunks/"):
@@ -81,6 +83,7 @@ def _chunk_list(cache: ExploreCache) -> list[dict[str, Any]]:
             "freshness_status": cache._freshness_status(chunk),
             "files": chunk.files,
             "tags": chunk.tags,
+            "source_scopes": cache._chunk_source_scopes(chunk),
             "summary": cache._chunk_summary(chunk),
             "created_at": chunk.created_at,
             "updated_at": chunk.updated_at,
@@ -115,12 +118,15 @@ def _render_home(cache: ExploreCache) -> str:
     sessions = _session_list(cache)
     observability = _observability_payload(cache)
     summary = observability.get("summary", {})
+    source_summary = observability.get("source_summary", {})
+    sync_status = cache.sync_status()
     cards = [
         ("Effectiveness", f"trust={_report_section(cache, 'effectiveness').get('summary', {}).get('cache_trust', 'unknown')}"),
         ("Auto-read", f"hit_rate={summary.get('auto_read_hit_rate', 0):.3f}"),
         ("Auto-write", f"success_rate={summary.get('auto_write_success_rate', 0):.3f}"),
         ("Leaf quality", f"graph_coverage={summary.get('leaf_graph_evidence_coverage', 0):.3f}"),
         ("Graph health", f"stale={summary.get('graph_stale_files', 0)} missing={summary.get('graph_missing_files', 0)}"),
+        ("Sources", f"reference_roots={source_summary.get('reference_source_roots', 0)} imported={sync_status.get('imported_chunks', 0)}"),
         ("Relations", f"candidates={observability.get('relations_quality', {}).get('candidate_count', 0)}"),
         ("Sessions", f"active={observability.get('session_health', {}).get('active', 0)} ended={observability.get('session_health', {}).get('ended', 0)}"),
     ]
@@ -139,9 +145,26 @@ def _render_home(cache: ExploreCache) -> str:
     ) or "<li>none</li>"
     chunk_items = "\n".join(
         f"<li><code>{_escape(chunk['id'])}</code> [{_escape(chunk['freshness_status'])}] "
-        f"{_escape(', '.join(chunk['files']))}</li>"
+        f"{_escape(', '.join(chunk['files']))} "
+        f"<small>{_escape(', '.join('{}:{}'.format(scope['source_kind'], scope['source_root']) for scope in chunk['source_scopes']))}</small></li>"
         for chunk in chunks[:50]
     )
+    source_items = "\n".join(
+        f"<li><code>{_escape(source['source_kind'])}:{_escape(source['source_root'])}</code> "
+        f"chunks={source.get('chunks', 0)} leaves={source.get('leaves', 0)} files={source.get('file_count', 0)}</li>"
+        for source in source_summary.get("source_roots", [])[:20]
+    ) or "<li>none</li>"
+    sync_items = "\n".join(
+        f"<li><code>{_escape(source['source_kind'])}:{_escape(source['source_root'])}</code> "
+        f"imported={source.get('imported_chunks', 0)}"
+        f"{' <code>' + _escape(source.get('import_command', '')) + '</code>' if source.get('import_command') else ''}</li>"
+        for source in sync_status.get("sources", [])[:20]
+    ) or "<li>none</li>"
+    conflict_items = "\n".join(
+        f"<li><code>{_escape(conflict.get('source_kind', 'unknown'))}:{_escape(conflict.get('source_root', '.'))}</code> "
+        f"{_escape(conflict.get('reason', 'conflict'))} {_escape(conflict.get('path', ''))}</li>"
+        for conflict in sync_status.get("recent_conflicts", [])[:10]
+    ) or "<li>none</li>"
     session_items = "\n".join(
         f"<li><code>{_escape(session['session_id'])}</code> [{_escape(session['status'])}] "
         f"{_escape(session['task'])}</li>"
@@ -168,6 +191,12 @@ def _render_home(cache: ExploreCache) -> str:
   <ul>{warning_items}</ul>
   <h3>Quality Actions</h3>
   <ul>{action_items}</ul>
+  <h2>Source Roots</h2>
+  <ul>{source_items}</ul>
+  <h2>Sync</h2>
+  <ul>{sync_items}</ul>
+  <h3>Recent sync conflicts</h3>
+  <ul>{conflict_items}</ul>
   <h2>Chunks</h2>
   <ul>{chunk_items}</ul>
   <h2>Sessions</h2>
@@ -180,6 +209,7 @@ def _render_home(cache: ExploreCache) -> str:
     <li><code>/api/quality</code></li>
     <li><code>/api/graph</code></li>
     <li><code>/api/actions</code></li>
+    <li><code>/api/sync</code></li>
     <li><code>/api/chunks</code></li>
     <li><code>/api/sessions</code></li>
     <li><code>/api/relations</code></li>

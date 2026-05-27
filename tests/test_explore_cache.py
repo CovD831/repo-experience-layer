@@ -1330,6 +1330,11 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(actions_type, "application/json; charset=utf-8")
             self.assertIn("actions", json.loads(actions_body))
 
+            sync_body, sync_type, sync_status = viewer_payload(cache, "/api/sync")
+            self.assertEqual(sync_status, 200)
+            self.assertEqual(sync_type, "application/json; charset=utf-8")
+            self.assertIn("source_counts", json.loads(sync_body))
+
             detail_body, _content_type, detail_status = viewer_payload(cache, f"/api/chunks/{chunk['id']}")
             self.assertEqual(detail_status, 200)
             self.assertEqual(json.loads(detail_body)["chunks"][0]["citation_uri"], f"explore-cache://chunk/{chunk['id']}")
@@ -1339,6 +1344,8 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(html_type, "text/html; charset=utf-8")
             self.assertIn("Explore Cache Viewer", html)
             self.assertIn("Observability", html)
+            self.assertIn("Source Roots", html)
+            self.assertIn("/api/sync", html)
             self.assertIn("Auto-read", html)
             self.assertIn("/api/quality", html)
             self.assertIn("Quality Actions", html)

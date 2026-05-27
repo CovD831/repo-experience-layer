@@ -114,9 +114,9 @@ Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：
 
 ### Big Update 14：Reference Context UX
 
-- 增强 sync status/report/viewer 的 reference source 展示。
-- 增加 source root summary、冲突列表和可复制 import 命令。
-- 验收：维护者能一眼判断当前项目引用了哪些 repo、是否过期、是否有冲突。
+- [x] 增强 sync status/report/viewer 的 reference source 展示。
+- [x] 增加 source root summary、冲突列表和可复制 import 命令。
+- [x] 验收：维护者能一眼判断当前项目引用了哪些 repo、是否过期、是否有冲突。
 
 ### Big Update 15：Auditability & Change Ledger
 
