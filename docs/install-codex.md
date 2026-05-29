@@ -80,7 +80,7 @@ Doctor also explains adoption gaps. In JSON it returns `diagnostics` and `action
 - Is heartbeat/wrap-up missing, leaving active sessions behind?
 - Is approval friction making passive `explore-workflow` calls too easy to skip?
 
-After install, verify the Desktop path with one `explore-workflow` task_start call and one same-thread `wrap_up` call with `auto_end=true` and `response_mode=silent`.
+After install, a quick local smoke can use one `explore-workflow` task_start call and one same-thread `wrap_up` call with `auto_end=true` and `response_mode=silent`. For release or Big Update closeout, use the Codex / MCP gate in [Release Checklist](release-checklist.md) instead of copying those commands here.
 
 `explore-cache maintenance --project .` reports cache freshness health. Run `explore-cache maintenance --project . --apply` to remove missing chunk records from the index; dirty chunks are reported but not automatically invalidated.
 

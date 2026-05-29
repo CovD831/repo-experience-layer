@@ -214,6 +214,7 @@ class LeafSearchResult:
     symbols: list[str]
     status: str
     score: float
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 class SqliteStore:
@@ -344,7 +345,7 @@ class SqliteStore:
         sql = """
             SELECT l.id, l.chunk_id, l.anchor, l.title, l.kind,
                    l.source_kind, l.source_root, l.summary, l.evidence,
-                   l.tags, l.files, l.symbols, l.status, fts.rank
+                   l.tags, l.files, l.symbols, l.metadata, l.status, fts.rank
             FROM chunk_leaves_fts fts
             JOIN chunk_leaves l ON l.rowid = fts.rowid
             WHERE chunk_leaves_fts MATCH ?
@@ -380,6 +381,7 @@ class SqliteStore:
                     symbols=json.loads(row["symbols"]) if row["symbols"] else [],
                     status=row["status"],
                     score=float(row["rank"]) if row["rank"] is not None else 0.0,
+                    metadata=json.loads(row["metadata"]) if row["metadata"] else {},
                 )
             )
         return results
@@ -751,6 +753,19 @@ class SqliteStore:
         graph_imports = 0
         graph_references = 0
         graph_evidence_leaves = 0
+        experience_leaves = 0
+        by_quality_state: dict[str, int] = {}
+        stale_experience_leaves = 0
+        unsupported_experience_leaves = 0
+        experience_kinds = {
+            "orientation",
+            "scope_hint",
+            "negative_hint",
+            "pitfall",
+            "failed_attempt",
+            "invariant",
+            "test_hint",
+        }
         for row in rows:
             kind = str(row["kind"])
             source = f"{row['source_kind']}:{row['source_root']}"
@@ -770,6 +785,8 @@ class SqliteStore:
             except json.JSONDecodeError:
                 metadata = {}
             if isinstance(metadata, dict):
+                quality_state = str(metadata.get("quality_state") or "fresh")
+                by_quality_state[quality_state] = by_quality_state.get(quality_state, 0) + 1
                 symbol_count = len(metadata.get("graph_symbols") or [])
                 import_count = len(metadata.get("graph_imports") or [])
                 reference_count = len(metadata.get("graph_references") or [])
@@ -778,6 +795,12 @@ class SqliteStore:
                 graph_references += reference_count
                 if symbol_count or import_count or reference_count:
                     graph_evidence_leaves += 1
+                if kind in experience_kinds:
+                    experience_leaves += 1
+                    if quality_state in {"stale", "suppressed", "conflicting", "superseded"}:
+                        stale_experience_leaves += 1
+                    if not metadata.get("validation_hint") and not evidence.strip():
+                        unsupported_experience_leaves += 1
         duplicates = [
             {"signature": "|".join(key), "count": len(ids), "leaf_ids": ids[:10]}
             for key, ids in duplicate_map.items()
@@ -798,6 +821,11 @@ class SqliteStore:
             "graph_symbols": graph_symbols,
             "graph_imports": graph_imports,
             "graph_references": graph_references,
+            "experience_leaves": experience_leaves,
+            "experience_leaf_coverage": 0.0 if total == 0 else experience_leaves / total,
+            "experience_by_quality_state": by_quality_state,
+            "stale_experience_leaves": stale_experience_leaves,
+            "unsupported_experience_leaves": unsupported_experience_leaves,
         }
 
     def _check_deduplicate(

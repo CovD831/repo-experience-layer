@@ -233,7 +233,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=".")
     p.add_argument(
         "--scenario",
-        choices=["full", "quiet", "recall", "cold-start", "warm-cache", "stale-graph", "codex-desktop"],
+        choices=[
+            "full",
+            "quiet",
+            "recall",
+            "cold-start",
+            "warm-cache",
+            "stale-graph",
+            "codex-desktop",
+            "real-use-dogfood",
+            "new-project-onboarding",
+            "release-packaging",
+            "clean-install",
+            "rc-evidence",
+        ],
         default="full",
     )
     p.add_argument("--format", choices=["json", "text"], default="json")

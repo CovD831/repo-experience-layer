@@ -1,8 +1,10 @@
 # Explore Cache
 
-Explore Cache 是为编码代理设计的本地持久化探索缓存。
+Explore Cache 是为 coding agent 设计的本地仓库经验层（repo experience layer）。
 
-它把代码探索结果存到项目本地，跨会话复用，并用 git 感知的 freshness 检查避免重复阅读同一批文件。它不是替模型思考的系统，而是一个被动、克制、可验证的外部记忆层。
+它无感记录 agent 真实探索过的代码关系、局部线索、坑点、失败尝试和验证路径，并在下一次任务开始时按 git freshness 召回低噪声上下文信号。它不是替模型思考的 planner，也不是把上次上下文原样塞回去的 token cache；它只做被动、克制、可验证的探索压缩，帮助模型少读、少重复推理、尽快锁定局部。
+
+长期定位上，Explore Cache 假设模型、长上下文和厂商 coding tools 会持续变强，所以项目不和它们争夺任务决策权。它保留模型和平台不稳定拥有的本地经验：当前工作区的新鲜度、跨 agent 的连续性、项目特定坑点、历史失败路径、可审计的本地知识资产，以及上下文预算/噪声控制。
 
 ## 快速开始
 
@@ -29,14 +31,16 @@ explore-cache write --project /path/to/repo \
 | [docs/agent-usage.md](docs/agent-usage.md) | 各类编码代理如何使用 `explore-workflow` |
 | [docs/architecture.md](docs/architecture.md) | chunk、session、freshness、MCP、Desktop lifecycle 等核心设计 |
 | [docs/roadmap.md](docs/roadmap.md) | 最终形态和大更新路线 |
+| [docs/release-checklist.md](docs/release-checklist.md) | 阶段收口和 release candidate 验收 |
 | [docs/documentation-governance.md](docs/documentation-governance.md) | 文档治理和 freshness 规则 |
 | [context7.json](context7.json) | Context7 风格的文档 manifest |
 
-文档结构变化时，运行 `explore-cache docs check --project . --format text` 验证入口和 manifest 是否仍然同步。
+文档结构变化时，运行 `explore-cache docs check --project . --format text` 验证入口和 manifest 是否仍然同步。阶段收口和 release candidate 验收以 [docs/release-checklist.md](docs/release-checklist.md) 为准，README 不复制完整 gate。
 
 ## 核心能力
 
-- **持久化探索块**：记录任务、文件、标签和摘要，作为跨会话外部记忆。
+- **仓库经验层**：记录任务、文件、标签、摘要、坑点、边界和验证线索，作为跨会话、跨 agent 的本地经验。
+- **探索压缩而非源码回放**：默认注入短 leaf、引用、新鲜度和 read_plan，避免用大段源码污染上下文。
 - **多语言 code graph**：用标准库解析 Python，并用轻量启发式索引 JavaScript / TypeScript / JSX / TSX 的 symbols、imports 和 references，作为结构事实层辅助自动读。
 - **细粒度 knowledge leaves**：chunk 是持久化文档，leaf 是可检索/可注入的最小知识单元；lookup/search 会返回 `leaf_hits` 和 `#leaf/` citation。
 - **自动读计划**：`explore-workflow` 在 task_start 会基于 leaf 命中生成 `read_plan`，提示缓存可信度、建议展开项和必要时要真实读取的文件。
@@ -101,8 +105,8 @@ explore-cache verify --project . --scenario warm-cache --format json
 explore-cache viewer --project . --host 127.0.0.1 --port 37777
 
 # 质量维护建议
-explore-cache quality plan --project . --format json
-explore-cache quality apply --project . --kinds graph_refresh,relation_suggestions,session_cleanup --format json
+explore-cache quality plan --project .
+explore-cache quality apply --project . --kinds graph_refresh
 
 # 冲突检测
 explore-cache conflicts scan --project . --apply
@@ -118,6 +122,8 @@ explore-cache sync status --project .
 explore-cache sync import --project . --source-dir /path/to/remote/sync
 explore-cache sync import --project . --source-dir /path/to/reference/sync --source-kind reference --source-root reference_repos/example
 ```
+
+阶段收口、Codex/MCP、quality/maintenance 和 packaging gate 的完整命令见 [docs/release-checklist.md](docs/release-checklist.md)。
 
 ## MCP 能力
 
@@ -139,5 +145,7 @@ explore-cache sync import --project . --source-dir /path/to/reference/sync --sou
 ## 架构概览
 
 Explore Cache 的权威存储是项目下的 `explore-cache/` 文件数据；SQLite FTS5 是可选搜索加速层。每个 chunk 文件可以包含多个 knowledge leaf，SQLite 中的 `chunk_leaves` / `chunk_leaves_fts` 与 chunk 内 anchor 对应；多语言 code graph 也存入同一个 SQLite，用于 symbols/imports/references 查询、read_plan 推荐，以及 auto-write v2 的 leaf evidence enrichment。MCP server 暴露给各类 agent，Claude hooks 和 Codex Desktop lifecycle 负责尽量无感地触发 lookup 与 wrap-up。
+
+参考项目可拉到本地 `reference_repos/` 下做方向借鉴；该目录是外部资料区，默认不提交，不混同当前仓库事实。
 
 更完整的设计说明见 [docs/architecture.md](docs/architecture.md)。

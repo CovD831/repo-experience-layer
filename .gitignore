@@ -9,6 +9,7 @@ __pycache__/
 build/
 dist/
 *.egg-info/
-explore-cache/
+/explore-cache/
+reference_repos/
 !explore_cache/assets/
 !explore_cache/assets/**

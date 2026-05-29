@@ -961,16 +961,63 @@ def _codex_config_has_explore_cache(config_text: str) -> bool:
     return "mcp_servers" in config_text and "explore-cache" in config_text and "explore-cache-mcp" in config_text
 
 
-def _doctor_diagnostic(area: str, status: str, reason: str, detail: str, action_id: str | None = None) -> dict[str, Any]:
+def _doctor_diagnostic(
+    area: str,
+    status: str,
+    reason: str,
+    detail: str,
+    action_id: str | None = None,
+    severity: str | None = None,
+) -> dict[str, Any]:
     payload = {
         "area": area,
         "status": status,
         "reason": reason,
         "detail": detail,
+        "severity": severity or ("ok" if status == "ok" else "warning"),
     }
     if action_id:
         payload["action_id"] = action_id
     return payload
+
+
+def _doctor_severity_summary(diagnostics: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = {"blocking": 0, "warning": 0, "advisory": 0, "ok": 0}
+    blocking: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    advisory: list[dict[str, Any]] = []
+    for item in diagnostics:
+        severity = str(item.get("severity") or "warning")
+        if severity not in counts:
+            severity = "warning"
+        counts[severity] += 1
+        compact = {
+            "area": item.get("area"),
+            "reason": item.get("reason"),
+            "action_id": item.get("action_id"),
+        }
+        if severity == "blocking":
+            blocking.append(compact)
+        elif severity == "warning":
+            warnings.append(compact)
+        elif severity == "advisory":
+            advisory.append(compact)
+    if counts["blocking"]:
+        highest = "blocking"
+    elif counts["warning"]:
+        highest = "warning"
+    elif counts["advisory"]:
+        highest = "advisory"
+    else:
+        highest = "ok"
+    return {
+        "highest": highest,
+        "counts": counts,
+        "release_blocking": bool(counts["blocking"]),
+        "blocking": blocking,
+        "warnings": warnings,
+        "advisory": advisory,
+    }
 
 
 def _doctor_action(action_id: str, priority: str, title: str, command: str | None, reason: str) -> dict[str, Any]:
@@ -1084,11 +1131,11 @@ def _codex_doctor_diagnostics(
     if has_mcp and runtime_ready:
         diagnostics.append(_doctor_diagnostic("runtime", "ok", "mcp_ready", "Global Codex config and stdio MCP handshake both look ready."))
     elif runtime_ready:
-        diagnostics.append(_doctor_diagnostic("runtime", "warning", "runtime_without_persistent_config", "The MCP command works now, but global Codex config does not persist the explore-cache server.", "install_global_mcp"))
+        diagnostics.append(_doctor_diagnostic("runtime", "warning", "runtime_without_persistent_config", "The MCP command works now, but global Codex config does not persist the explore-cache server.", "install_global_mcp", severity="warning"))
         actions.append(_doctor_action("install_global_mcp", "high", "Install persistent Codex MCP config", "explore-cache config --agent codex --global", "Codex may lose explore-cache after restart without ~/.codex/config.toml."))
     else:
         reason = runtime_checks.get("stdio_handshake", {}).get("reason") or runtime_checks.get("command_path", {}).get("status") or "runtime_not_ready"
-        diagnostics.append(_doctor_diagnostic("runtime", "missing", str(reason), "Codex cannot reliably call explore-cache until the MCP command and stdio handshake work.", "install_global_mcp"))
+        diagnostics.append(_doctor_diagnostic("runtime", "missing", str(reason), "Codex cannot reliably call explore-cache until the MCP command and stdio handshake work.", "install_global_mcp", severity="blocking"))
         actions.append(_doctor_action("install_global_mcp", "high", "Install or repair Codex MCP config", "explore-cache config --agent codex --global", "This writes the global MCP server entry used by Codex CLI/Desktop."))
 
     if approval_warning:
@@ -1106,16 +1153,16 @@ def _codex_doctor_diagnostics(
     if plugin_manifest.exists() and marketplace_path.exists():
         diagnostics.append(_doctor_diagnostic("plugin", "ok", "plugin_discoverable", "Repo-local plugin and marketplace entry are present."))
     elif plugin_manifest.exists():
-        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_without_marketplace", "The plugin exists but marketplace discovery is not configured.", "install_marketplace"))
+        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_without_marketplace", "The plugin exists but marketplace discovery is not configured.", "install_marketplace", severity="advisory"))
         actions.append(_doctor_action("install_marketplace", "low", "Add repo-local marketplace entry", "explore-cache install-codex --project . --marketplace", "Marketplace metadata makes the local plugin easier to discover in Codex."))
     else:
-        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_missing", "The optional repo-local Codex plugin bundle is missing.", "install_plugin"))
+        diagnostics.append(_doctor_diagnostic("plugin", "warning", "plugin_missing", "The optional repo-local Codex plugin bundle is missing.", "install_plugin", severity="advisory"))
         actions.append(_doctor_action("install_plugin", "low", "Generate repo-local Codex plugin", "explore-cache install-codex --project . --plugin --marketplace", "The plugin packages the Skill and MCP template for Codex discovery."))
 
     if heartbeat_path.exists():
         diagnostics.append(_doctor_diagnostic("heartbeat", "ok", "heartbeat_template_present", "The project has a heartbeat template for silent Desktop wrap-up."))
     else:
-        diagnostics.append(_doctor_diagnostic("heartbeat", "warning", "heartbeat_template_missing", "No heartbeat template was found, so Desktop wrap-up still depends on agent discipline.", "install_heartbeat_template"))
+        diagnostics.append(_doctor_diagnostic("heartbeat", "warning", "heartbeat_template_missing", "No heartbeat template was found, so Desktop wrap-up still depends on agent discipline.", "install_heartbeat_template", severity="advisory"))
         actions.append(_doctor_action("install_heartbeat_template", "medium", "Generate Desktop heartbeat template", "explore-cache install-codex --project . --heartbeat-template", "The template gives Codex Desktop a low-noise wrap-up path."))
 
     if total_sessions == 0:
@@ -1149,6 +1196,7 @@ def _codex_doctor_diagnostics(
                 "desktop_stale_thread_sessions",
                 f"{lifecycle_signals['stale_thread_bound_active']} thread-bound active sessions look stale; Desktop wrap-up may be missing or blocked.",
                 "verify_desktop_lifecycle",
+                severity="warning",
             )
         )
         actions.append(_doctor_action("verify_desktop_lifecycle", "medium", "Verify Desktop task_start and silent auto_end wrap_up", None, "Use the MCP explore-workflow tool with a stable thread_id, lifecycle_phase=task_start, then lifecycle_phase=wrap_up and auto_end=true."))
@@ -1160,6 +1208,7 @@ def _codex_doctor_diagnostics(
                 "desktop_wrap_up_missing",
                 f"Desktop task_start is visible, but wrap_up/auto_end is incomplete: wrap_up={lifecycle_signals['desktop_wrap_up_count']} auto_end={lifecycle_signals['desktop_auto_end_count']}.",
                 "verify_desktop_lifecycle",
+                severity="warning",
             )
         )
         actions.append(_doctor_action("verify_desktop_lifecycle", "medium", "Verify Desktop task_start and silent auto_end wrap_up", None, "A no-touch Desktop path needs both task_start and silent auto_end wrap_up on the same thread."))
@@ -1171,6 +1220,7 @@ def _codex_doctor_diagnostics(
                 "desktop_thread_binding_not_seen",
                 "Sessions exist, but doctor has not seen thread-bound Desktop lifecycle events yet.",
                 "verify_desktop_lifecycle",
+                severity="advisory",
             )
         )
         actions.append(_doctor_action("verify_desktop_lifecycle", "low", "Verify Desktop thread-bound workflow", None, "Pass thread_id and lifecycle_phase to explore-workflow from Codex Desktop to make lifecycle health measurable."))
@@ -1313,6 +1363,7 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     if not recommendations:
         recommendations.append("Codex integration looks ready; monitor explore-workflow calls and cache hit/write rates over time.")
 
+    severity = _doctor_severity_summary(diagnostics)
     return {
         "agent": "codex",
         "project": str(project_path),
@@ -1361,6 +1412,7 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
             "desktop_wrap_up_count": lifecycle_signals["desktop_wrap_up_count"],
             "desktop_auto_end_count": lifecycle_signals["desktop_auto_end_count"],
         },
+        "severity": severity,
         "diagnostics": diagnostics,
         "actions": actions,
         "recommendations": recommendations,
@@ -1440,6 +1492,11 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
         f"Project: {payload['project']}",
         f"Integration score: {metrics.get('integration_score', 0)}/100",
         "",
+        "Severity:",
+        f"- highest: {payload.get('severity', {}).get('highest', 'unknown')}",
+        f"- release_blocking: {payload.get('severity', {}).get('release_blocking', False)}",
+        f"- counts: {json.dumps(payload.get('severity', {}).get('counts', {}), ensure_ascii=False, sort_keys=True)}",
+        "",
         "Checks:",
     ]
     for name, check in payload["checks"].items():
@@ -1471,7 +1528,7 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
         lines.append(f"- {key}: {value}")
     lines.extend(["", "Diagnostics:"])
     for item in payload.get("diagnostics", []):
-        line = f"- {item.get('area')}: {item.get('status')} ({item.get('reason')})"
+        line = f"- {item.get('area')}: {item.get('status')} [{item.get('severity', 'warning')}] ({item.get('reason')})"
         if item.get("action_id"):
             line += f" -> {item.get('action_id')}"
         lines.append(line)

@@ -1,0 +1,90 @@
+{
+  "version": "0.1.0-rc.1",
+  "commit": "8edf97303cec84fc94017dfc5b379078531b7d7f",
+  "created_at": "2026-05-29T14:00:27Z",
+  "project": "/Users/abab/Desktop/explore_cache",
+  "rc_evidence": {
+    "command": "python -m explore_cache.cli verify --project . --scenario rc-evidence --format text",
+    "status": "passed",
+    "ready_without_pytest": true,
+    "checks": {
+      "clean_install": true,
+      "docs_check": true,
+      "doctor_no_release_blockers": true,
+      "new_project_onboarding": true,
+      "real_use_dogfood": true,
+      "release_packaging": true
+    },
+    "advisory": {
+      "doctor_desktop_workflow": true,
+      "doctor_workflow_adoption": false
+    },
+    "pytest_gate": {
+      "command": "pytest -q",
+      "included": false,
+      "reason": "Run separately so rc-evidence remains safe inside test suites and automation."
+    }
+  },
+  "pytest": {
+    "command": "pytest -q",
+    "status": "passed",
+    "summary": "178 passed in 74.30s"
+  },
+  "docs_check": {
+    "command": "python -m explore_cache.cli docs check --project . --format text",
+    "status": "ok"
+  },
+  "doctor": {
+    "command": "python -m explore_cache.cli doctor --agent codex --project . --format json",
+    "highest_severity": "warning",
+    "release_blocking": false,
+    "warnings": [
+      {
+        "area": "runtime",
+        "reason": "runtime_without_persistent_config",
+        "classification": "warning",
+        "release_blocking": false,
+        "accepted": true,
+        "follow_up": "Install persistent global MCP config when preparing external Desktop adoption; not required for this workspace because command path and stdio handshake pass."
+      }
+    ],
+    "advisory": [],
+    "resolved_warnings": [
+      {
+        "area": "approval",
+        "reason": "workflow_requires_approval",
+        "resolution": "Removed project-level explore-workflow approval override from .codex/config.toml."
+      },
+      {
+        "area": "desktop_lifecycle",
+        "reason": "desktop_stale_thread_sessions",
+        "resolution": "Closed stale historical suggestions-turn session via session_end; doctor now reports Desktop lifecycle healthy."
+      }
+    ],
+    "post_cutover_readiness": {
+      "integration_score": 88,
+      "approval_locations_count": 0,
+      "stale_thread_bound_active": 0,
+      "desktop_workflow_ready": true,
+      "desktop_health_judgment": "healthy",
+      "severity_counts": {
+        "blocking": 0,
+        "warning": 1,
+        "advisory": 0,
+        "ok": 7
+      }
+    }
+  },
+  "known_issues": [
+    {
+      "severity": "warning",
+      "source": "doctor",
+      "summary": "Runtime MCP command works, but global Codex config does not persist the explore-cache server.",
+      "owner": "maintainer",
+      "release_blocking": false,
+      "accepted": true
+    }
+  ],
+  "known_issues_policy": "docs/known-issues-policy.md",
+  "release_notes": "release-evidence/0.1.0-rc.1/release-notes.md"
+}

@@ -1,15 +1,26 @@
 # Explore Cache 架构
 
-Explore Cache 的核心定位是“本地、被动、可验证的探索记忆”。它保存 agent 已经读过并理解过的代码关系，下次任务开始时先召回，减少重复探索。
+Explore Cache 的核心定位是“本地、被动、可验证的仓库经验层”。它保存 agent 已经读过并理解过的代码关系、局部线索、坑点、失败尝试和验证路径，下次任务开始时先召回低噪声上下文信号，减少重复探索和上下文污染。
+
+它刻意不做上层 planner，不替模型决定怎么改代码。随着模型上下文、厂商 IDE 索引和内置 memory 继续增强，Explore Cache 的长期价值不在“记住更多内容”，而在保存模型/平台不稳定拥有的本地经验：工作区 freshness、跨 agent 连续性、项目特定坑点、历史失败路径、可审计本地知识资产，以及上下文预算/噪声控制。
 
 ## 核心模型
 
 - **Chunk**：一次可复用探索结果的持久化文档，包含任务、文件列表、标签、摘要、freshness metadata。
 - **Code Graph**：从项目源码提取的结构事实层，保存 language、symbols、imports、references/calls 和文件级 freshness。它偏向“足够可靠的导航事实”，不是完整编译器语义。
-- **Knowledge Leaf**：chunk 内的细粒度可检索单元，可表示 summary、file、module、pattern、decision 等。每个 leaf 有稳定 ID、anchor、source_kind/source_root、files/symbols/tags 和 citation。
+- **Knowledge Leaf**：chunk 内的细粒度可检索单元，可表示 summary、file、module、pattern、decision，以及逐步演进出的 orientation、scope_hint、negative_hint、pitfall、invariant、test_hint 等专家笔记形态。每个 leaf 有稳定 ID、anchor、source_kind/source_root、files/symbols/tags 和 citation。
 - **Session**：一次 agent 工作过程，用于收集事件、文件和摘要，并在收尾时判断是否写入 chunk。
 - **Freshness**：根据 git 状态、文件变更和目录关系判断 chunk 是否仍可安全注入。
 - **Relation**：chunk 之间的相关、重复、冲突或 supersedes 关系。
+
+## AI-native 原则
+
+- **用户无感**：普通用户不需要学会专家提示词，也不需要手工维护笔记。
+- **模型自治**：Explore Cache 只提供 evidence-backed hints，不给“必须改哪里”的强指令。
+- **探索压缩**：保存 mental model、边界、坑点、测试和失败路径，不回放大段源码或 transcript。
+- **可质疑记忆**：每条记忆都应能被 source files、freshness、置信度和验证建议挑战。
+- **越强越薄**：模型越强、上下文越长，注入越应该薄，只保留定位、坑点、新鲜度和引用。
+- **跨 agent 连续**：Codex、Claude Code、Cursor、Copilot 等工具可以共享同一套本地经验，但不共享任务决策权。
 
 ## 存储
 
@@ -29,7 +40,7 @@ chunk 与数据库是双层对应关系：
 
 ## Lookup 和注入
 
-`lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。
+`lookup` 根据 query、tag、路径、访问历史和全文搜索分数排序候选。默认 `inject_policy=fresh_warm_only`，只把 fresh / warm 结果作为安全上下文注入；stale 结果可以作为被抑制候选展示。召回目标不是把历史上下文塞满，而是用尽量少的 leaf、citation、freshness 和 read_plan 帮 agent 锁定局部。
 
 高级检索采用渐进式接口：`search` 返回带 `citation_uri` 的紧凑索引和 `leaf_hits`，`timeline` 返回相关 chunk/session 的时间线，`get-chunks` 按 ID 批量读取完整 chunk 与 leaves。`graph-index` / `graph-symbols` / `graph-impact` 提供 Python / JS / TS code graph 的结构查询，并可用 `language` 过滤。`explore-workflow(task_start)` 会在 lookup + graph 基础上生成 `read_plan`：memory_confidence、graph_confidence、freshness_notes、next_action、推荐 leaf/symbol、下一步展开项，以及缓存不足时建议真实读取的文件。
 

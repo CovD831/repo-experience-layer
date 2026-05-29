@@ -1,6 +1,8 @@
 # Explore Cache 进度追踪
 
-## Phase 1: MVP 核心功能
+## Legacy MVP / Integration Phases
+
+### Phase 1: MVP 核心功能
 - [x] Step 1.1: 实现 init（目录创建、index.json 初始化、git exclude）
 - [x] Step 1.2: 实现 write 手动模式（--files --tags --summary，含 upsert 语义）
 - [x] Step 1.3: 实现 lookup（关键词提取 + 评分匹配 + git 新鲜度）
@@ -11,23 +13,25 @@
 - [x] Step 1.8: 实现原子写入（temp + os.replace，锁文件）
 - [x] Step 1.9: 实现敏感文件排除和 summary 敏感信息扫描
 
-## Phase 2: 集成
+### Phase 2: 集成
 - [x] Step 2.1: 创建项目级 .claude/settings.json hooks 配置
 - [x] Step 2.2: lookup hook 注入到 pre-start
 - [x] Step 2.3: 在项目 CLAUDE.md 中写入 write 调用规范
 
-## Phase 3: 验收
+### Phase 3: 验收
 - [x] Step 3.1-3.5: 执行可执行验收用例（全部通过）
 
 ## 当前工作
-仓库已补齐可安装 CLI 骨架、核心缓存引擎、Claude hook 入口和基础测试。
+Phase 4 已切到 Real-Use Adoption & Release Hardening：用真实使用闭环、release 清理、运维手册和外部安装验收来收口 Phase 3 的产品化能力。
 
-## Phase 4: Claude-Mem 借鉴增强
+### Historical Phase 4: Claude-Mem 借鉴增强
 - [x] Step 4.1: 渐进式检索接口（search / timeline / get-chunks）
 - [x] Step 4.2: 稳定 citation_uri、详情输出和 session lookup 摘要
 - [x] Step 4.3: `<private>...</private>` 隐私块过滤
 - [x] Step 4.4: 标准库只读 viewer
 - [x] Step 4.5: README、agent usage、architecture、llms 文档同步
+
+## Current Roadmap
 
 ## Big Update 6: JS/TS Multi-language Graph
 - [x] 在 Python AST graph 外新增 JavaScript / TypeScript / JSX / TSX 轻量启发式索引
@@ -75,3 +79,62 @@
   - [x] lookup/search JSON 输出 `performance`，包含 elapsed、chunk/leaf counts、warnings 和 next_actions
   - [x] graph index/symbols/impact 输出 performance，graph index 对大文件集合给出提示
   - [x] report 输出 `performance_guardrails`，大 cache 可见慢查询/规模风险边界
+
+## Phase 4: Real-Use Adoption & Release Hardening
+- [x] Big Update 17: Real Workflow Dogfood
+  - [x] 新增 `verify --scenario real-use-dogfood`，覆盖 task_start、read adoption、observe、silent wrap_up 和同 thread session 闭环
+  - [x] 用本仓库多轮真实任务记录 dogfood 证据，确认 read_plan、auto-write 和 Desktop lifecycle 在长周期中稳定
+  - [x] 将 dogfood 场景纳入阶段收口 checklist
+- [x] Big Update 18: Release Candidate Cleanup
+  - [x] 统一文档阶段编号、入口和 release 验收说明
+  - [x] 新增 `docs/release-checklist.md`，固化 required、Codex/MCP、quality/maintenance 和 packaging gate
+  - [x] 清理安装、诊断、verify、quality、sync 文档之间的重复和过期描述，gate 命令组合统一引用 `docs/release-checklist.md`
+  - [x] required gate 已通过：`docs check`、`real-use-dogfood`、全量 `pytest -q`
+- [x] Big Update 19: Operational Playbook
+  - [x] 补齐日常使用、维护动作、失败诊断和边界说明
+- [x] Big Update 20: Packaging & External Adoption
+  - [x] 从空环境验证安装、MCP、doctor、verify 和多客户端文档
+
+## Phase 5: AI-native Repo Experience Layer
+- [x] Big Update 21: Experience Leaf Schema
+  - [x] auto-write 可抽取 failed_attempt、negative_hint、invariant、pitfall、scope_hint 和 test_hint，并附带 evidence、applicability、confidence、validation_hint
+- [x] Big Update 22: Context Budget & Noise Scoring
+  - [x] report/lookup 输出 injected/replaced token、context reduction、stale suppression 和 noise score，read_plan 给出 first/defer reads
+- [x] Big Update 23: Pitfall and Failed Attempt Registry
+  - [x] session summary/events 中的失败路径和坑点会进入 experience leaves，quality plan 能提示重复或弱证据经验
+- [x] Big Update 24: Reference Project Learning
+  - [x] `reference_repos/` 为本地 ignored 资料区，reference sync/lookup 保持 `source_kind=reference` 边界
+
+## Phase 6: Release & Trust Hardening
+- [x] Big Update 25: New Project Onboarding Smoke
+  - [x] 新增 `verify --scenario new-project-onboarding`，覆盖空项目 init、首轮读文件采纳、wrap_up 写入、二轮 warm lookup 和同 thread silent wrap 收口
+  - [x] 将新场景纳入 release checklist required gate，并更新 agent usage 场景说明
+- [x] Big Update 26: Packaging Entrypoint Smoke
+  - [x] 新增 `verify --scenario release-packaging`，覆盖 CLI help、MCP entry help 和 MCP tools manifest
+  - [x] 校验 release 必备 MCP tools 未从 manifest 中丢失，并纳入 release checklist
+- [x] Big Update 27: RC Evidence Bundle
+  - [x] 新增 `verify --scenario rc-evidence`，汇总 dogfood、new-project onboarding、packaging、docs check 和 doctor readiness
+  - [x] 明确 `pytest -q` 仍作为独立 gate，避免 evidence 场景递归跑测试套件
+
+## Phase 7: External Adoption & Stability
+- [x] Big Update 28: Doctor Severity Model
+  - [x] Codex doctor diagnostics 增加 `blocking` / `warning` / `advisory` / `ok` severity 和 `release_blocking` 汇总
+  - [x] `rc-evidence` 使用 doctor severity 判断 release blocker，并保留 Desktop workflow/adoption 为 advisory 证据
+- [x] Big Update 29: Clean Install Smoke
+  - [x] 新增 `verify --scenario clean-install`，用临时 venv 离线 editable install 当前仓库
+  - [x] 覆盖 console scripts、MCP manifest、`init` 和 doctor JSON，并纳入 `rc-evidence` / release checklist
+
+## Phase 8: Release Candidate Polish & Cutover
+- [x] Big Update 30: Release Notes and Evidence Artifact
+  - [x] 新增 `docs/release-notes-template.md` 和 `docs/rc-evidence-artifact.md`
+  - [x] 将 release notes / evidence artifact 接入 docs index、Context7 manifest、`llms.txt` 和 docs check required refs
+- [x] Big Update 31: Known Issues and Advisory Policy
+  - [x] 新增 `docs/known-issues-policy.md`，定义 blocking / warning / advisory / ok 的 release 判断
+  - [x] 将 known issues policy 接入 release checklist、RC evidence artifact、release notes template、docs index、Context7 manifest、`llms.txt` 和 docs check required refs
+- [x] Big Update 32: RC Evidence Draft
+  - [x] 新增 `release-evidence/0.1.0-rc.1/rc-evidence.json` 和 `release-notes.md`
+  - [x] 记录 rc-evidence、pytest、docs check、doctor severity 和 known issues policy 分类结果
+- [x] Big Update 33: RC Cutover Readiness
+  - [x] 移除项目级 `explore-workflow` approval override
+  - [x] 关闭历史 stale Desktop thread-bound session，doctor 现在仅保留 accepted global MCP persistence warning
+  - [x] 更新 RC evidence / release notes 的 resolved warning 与 accepted warning 记录

@@ -1,6 +1,6 @@
 {
   "project": "Explore Cache",
-  "description": "Local persistent exploration cache for coding agents",
+  "description": "Local passive repo experience layer for coding agents",
   "docs": [
     "README.md",
     "llms.txt",
@@ -8,6 +8,13 @@
     "docs/agent-usage.md",
     "docs/architecture.md",
     "docs/roadmap.md",
+    "docs/reference-projects.md",
+    "docs/reference-analysis.md",
+    "docs/operational-playbook.md",
+    "docs/release-checklist.md",
+    "docs/rc-evidence-artifact.md",
+    "docs/release-notes-template.md",
+    "docs/known-issues-policy.md",
     "docs/documentation-governance.md",
     "docs/install-claude-code.md",
     "docs/install-codex.md",

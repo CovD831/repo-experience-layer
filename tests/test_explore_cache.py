@@ -53,6 +53,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertTrue(any(hit["kind"] == "file" for hit in payload["leaf_hits"]))
             self.assertTrue(payload["results"][0]["leaf_hits"])
             self.assertIn("#leaf/", payload["leaf_hits"][0]["citation_uri"])
+            self.assertIn("context_budget", payload)
+            self.assertIn("why_less", payload["context_budget"])
+            self.assertIn("experience_hints", payload)
 
             details = json.loads(cache.get_chunks([write_result["id"]], output_format="json"))
             self.assertTrue(details["chunks"][0]["leaves"])
@@ -225,6 +228,9 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertGreaterEqual(effectiveness["read_plan"]["observed_adoptions"], 1)
             self.assertGreaterEqual(effectiveness["repeat_reads"]["repeated_read_events"], 1)
             self.assertEqual(effectiveness["saved_tokens"]["quality"], "high")
+            self.assertGreater(effectiveness["context_budget"]["replaced_source_tokens_estimate"], 0)
+            self.assertIn("context_reduction_ratio", effectiveness["context_budget"])
+            self.assertIn("noise_score", effectiveness["summary"])
             self.assertIn(effectiveness["health"]["judgment"], {"low", "medium", "high"})
             stats = json.loads(cache.stats("json"))
             self.assertIn("effectiveness_summary", stats)
@@ -293,6 +299,28 @@ class ExploreCacheTests(unittest.TestCase):
                         "evidence": "Task: quality",
                         "files": ["src/a.py"],
                     },
+                    {
+                        "id": "dup-exp-1",
+                        "chunk_id": first["id"],
+                        "anchor": "dup-exp-1",
+                        "title": "failed",
+                        "kind": "failed_attempt",
+                        "summary": "Failed attempt: using stale graph facts did not work because file hashes changed.",
+                        "evidence": "summary: failed attempt",
+                        "files": ["src/a.py"],
+                        "metadata": {"validation_hint": "rerun graph refresh"},
+                    },
+                    {
+                        "id": "dup-exp-2",
+                        "chunk_id": first["id"],
+                        "anchor": "dup-exp-2",
+                        "title": "failed",
+                        "kind": "failed_attempt",
+                        "summary": "Failed attempt: using stale graph facts did not work because file hashes changed.",
+                        "evidence": "summary: failed attempt",
+                        "files": ["src/a.py"],
+                        "metadata": {"validation_hint": "rerun graph refresh"},
+                    },
                 ],
                 created_at=now,
                 updated_at=now,
@@ -303,6 +331,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("graph_refresh", kinds)
             self.assertIn("relation_suggestions", kinds)
             self.assertIn("duplicate_leaf_review", kinds)
+            self.assertIn("experience_leaf_review", kinds)
             relation_actions = [action for action in plan["actions"] if action["kind"] == "relation_suggestions"]
             self.assertTrue(relation_actions)
             self.assertIn("suggested_relation", relation_actions[0]["metadata"])
@@ -1779,6 +1808,63 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("test", leaf_kinds)
             self.assertIn("decision", leaf_kinds)
 
+    def test_auto_write_materializes_experience_leaves_and_read_plan_groups_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            (root / "src").mkdir()
+            (root / "src" / "parser.py").write_text("def parse():\n    return True\n", encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_parser.py").write_text("def test_parse():\n    assert True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            cache = ExploreCache(str(root))
+            session = cache.start_session("experience auto write")
+            cache.record_session_event(session.session_id, "command", {"command": "python -m pytest tests/test_parser.py -q"})
+            result = cache.end_session(
+                session.session_id,
+                files=["src/parser.py", "tests/test_parser.py"],
+                summary=(
+                    "Tried moving parser state into generated files but failed because cache rebuilds overwrite it. "
+                    "Do not edit generated cache unless the regeneration command is part of the task. "
+                    "Must preserve parser citation metadata. "
+                    "Pitfall: parser fixtures are fragile when filenames change. "
+                    "Start in src/parser.py for parser behavior changes."
+                ),
+            )
+
+            self.assertIn(result["decision"], {"written", "updated"})
+            index = cache._load_index()
+            leaves = index.chunks[result["id"]].leaves
+            leaf_kinds = {leaf.kind for leaf in leaves}
+            for kind in {"failed_attempt", "negative_hint", "invariant", "pitfall", "scope_hint", "test_hint"}:
+                self.assertIn(kind, leaf_kinds)
+            failed_leaf = next(leaf for leaf in leaves if leaf.kind == "failed_attempt")
+            self.assertEqual(failed_leaf.metadata["confidence"], "high")
+            self.assertIn("validation_hint", failed_leaf.metadata)
+
+            start = cache.observe_and_maybe_write(
+                task="parser generated cache follow-up",
+                lookup_query="parser generated cache failed preserve pytest",
+                thread_id="thread-experience-read-plan",
+                lifecycle_phase="task_start",
+                lookup_mode="always",
+                response_mode="minimal",
+            )
+            read_plan = start["read_plan"]
+            self.assertTrue(read_plan["failed_attempts"])
+            self.assertTrue(read_plan["negative_hints"])
+            self.assertTrue(read_plan["validation_hints"])
+            self.assertTrue(read_plan["defer_reads"])
+            self.assertIn("why_less", read_plan)
+            self.assertTrue(read_plan["why_first_reads"])
+            event_payload = cache._load_session(start["session_id"]).events[-1]["payload"]
+            self.assertGreaterEqual(event_payload["failed_attempts"], 1)
+            self.assertGreaterEqual(event_payload["negative_hints"], 1)
+
     def test_auto_write_attaches_graph_evidence_to_file_and_module_leaves(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2305,6 +2391,11 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("llms.txt", manifest["include"])
         self.assertIn("explore-cache/", manifest["exclude"])
         self.assertIn("docs/roadmap.md", manifest["docs"])
+        self.assertIn("docs/operational-playbook.md", manifest["docs"])
+        self.assertIn("docs/release-checklist.md", manifest["docs"])
+        self.assertIn("docs/rc-evidence-artifact.md", manifest["docs"])
+        self.assertIn("docs/release-notes-template.md", manifest["docs"])
+        self.assertIn("docs/known-issues-policy.md", manifest["docs"])
         self.assertTrue(any("llms.txt" in rule for rule in manifest["rules"]))
 
         for doc_path in manifest["docs"]:
@@ -2315,6 +2406,11 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertIn("./docs/index.md", llms_text)
         self.assertIn("./docs/agent-usage.md", llms_text)
         self.assertIn("./docs/roadmap.md", llms_text)
+        self.assertIn("./docs/operational-playbook.md", llms_text)
+        self.assertIn("./docs/release-checklist.md", llms_text)
+        self.assertIn("./docs/rc-evidence-artifact.md", llms_text)
+        self.assertIn("./docs/release-notes-template.md", llms_text)
+        self.assertIn("./docs/known-issues-policy.md", llms_text)
 
     def test_docs_check_cli_text_and_json(self):
         repo_root = Path(__file__).resolve().parent.parent
@@ -2338,6 +2434,8 @@ class ExploreCacheTests(unittest.TestCase):
         payload = json.loads(json_result.stdout)
         self.assertTrue(payload["ok"])
         self.assertTrue(any(check["name"] == "context7-docs" for check in payload["checks"]))
+        self.assertTrue(any(check["name"] == "release-gate-single-source" for check in payload["checks"]))
+        self.assertTrue(any(check["name"] == "llms-required-refs" for check in payload["checks"]))
 
     def test_docs_check_cli_reports_missing_entrypoint_and_manifest_ref(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2595,8 +2693,12 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("heartbeat_template_ready", payload["metrics"])
             self.assertIn("approval_locations_count", payload["metrics"])
             self.assertIn("runtime_ready", payload["metrics"])
+            self.assertIn("severity", payload)
+            self.assertIn(payload["severity"]["highest"], {"warning", "advisory", "ok"})
+            self.assertFalse(payload["severity"]["release_blocking"])
             rendered = format_doctor(payload, "text")
             self.assertIn("Integration score", rendered)
+            self.assertIn("Severity:", rendered)
             self.assertIn("Runtime:", rendered)
             self.assertIn("approval_friction", rendered)
             self.assertIn("Diagnostics:", rendered)
@@ -2650,6 +2752,7 @@ class ExploreCacheTests(unittest.TestCase):
             diagnostics = {item["area"]: item for item in payload["diagnostics"]}
             self.assertEqual(diagnostics["workflow_adoption"]["reason"], "workflow_adoption_low")
             self.assertEqual(diagnostics["wrap_up"]["reason"], "wrap_up_missing_or_inconsistent")
+            self.assertEqual(diagnostics["workflow_adoption"]["severity"], "warning")
             action_ids = {item["id"] for item in payload["actions"]}
             self.assertIn("install_project_skill", action_ids)
             self.assertIn("install_heartbeat_template", action_ids)
@@ -2658,6 +2761,27 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertIn("workflow_adoption_low", rendered)
             self.assertIn("wrap_up_missing_or_inconsistent", rendered)
             self.assertIn("verify_workflow_smoke", rendered)
+
+    def test_codex_doctor_classifies_runtime_failure_as_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
+            home = Path(tmp_home)
+            project = Path(tmp_project)
+            runtime_checks = {
+                "command_path": {"status": "missing", "command": "explore-cache-mcp", "path": None},
+                "stdio_handshake": {"status": "missing", "command": "explore-cache-mcp --project <project>", "reason": "command_not_found"},
+            }
+
+            with patch("pathlib.Path.home", return_value=home), patch("explore_cache.config._codex_runtime_checks", return_value=runtime_checks):
+                payload = doctor_codex(str(project))
+
+            self.assertTrue(payload["severity"]["release_blocking"])
+            self.assertEqual(payload["severity"]["highest"], "blocking")
+            self.assertEqual(payload["severity"]["counts"]["blocking"], 1)
+            diagnostics = {item["area"]: item for item in payload["diagnostics"]}
+            self.assertEqual(diagnostics["runtime"]["severity"], "blocking")
+            rendered = format_doctor(payload, "text")
+            self.assertIn("release_blocking: True", rendered)
+            self.assertIn("runtime: missing [blocking]", rendered)
 
     def test_codex_doctor_warns_about_stale_desktop_thread_session(self):
         with tempfile.TemporaryDirectory() as tmp_home, tempfile.TemporaryDirectory() as tmp_project:
@@ -3219,7 +3343,15 @@ class ExploreCacheTests(unittest.TestCase):
                 summary="bench_entry behavior lives in src/bench.py.",
             )
 
-            for scenario in ["cold-start", "warm-cache", "stale-graph", "codex-desktop"]:
+            for scenario in [
+                "cold-start",
+                "warm-cache",
+                "stale-graph",
+                "codex-desktop",
+                "real-use-dogfood",
+                "new-project-onboarding",
+                "release-packaging",
+            ]:
                 payload = json.loads(cache.verify_effect(scenario, output_format="json"))
                 self.assertEqual(payload["scenario"], scenario)
                 self.assertIn("baseline", payload)
@@ -3229,6 +3361,59 @@ class ExploreCacheTests(unittest.TestCase):
                 self.assertIn("effectiveness", payload["delta"])
             desktop = json.loads(cache.verify_effect("codex-desktop", output_format="json"))
             self.assertTrue(desktop["scenario_result"]["same_session"])
+            dogfood = json.loads(cache.verify_effect("real-use-dogfood", output_format="json"))
+            self.assertTrue(dogfood["scenario_result"]["lifecycle_ok"])
+            self.assertTrue(dogfood["scenario_result"]["lookup_hit"])
+            self.assertGreaterEqual(len(dogfood["scenario_result"]["observed_files"]), 2)
+            onboarding = json.loads(cache.verify_effect("new-project-onboarding", output_format="json"))
+            onboarding_result = onboarding["scenario_result"]
+            self.assertTrue(onboarding_result["init_ok"])
+            self.assertEqual(onboarding_result["wrap_status"], "ended")
+            self.assertIn(onboarding_result["write_decision"], {"written", "updated"})
+            self.assertGreaterEqual(onboarding_result["warm_lookup_hit"]["matched_chunks"], 1)
+            self.assertTrue(onboarding_result["warm_same_session_closed"])
+            self.assertGreaterEqual(onboarding_result["chunks"], 1)
+            packaging = json.loads(cache.verify_effect("release-packaging", output_format="json"))
+            packaging_result = packaging["scenario_result"]
+            self.assertTrue(packaging_result["cli_help_ok"])
+            self.assertTrue(packaging_result["mcp_entry_help_ok"])
+            self.assertTrue(packaging_result["mcp_tools_ok"])
+            self.assertTrue(packaging_result["required_tools_present"])
+            self.assertGreaterEqual(packaging_result["tool_count"], 8)
+
+    def test_verify_effect_clean_install_smoke(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        cache = ExploreCache(str(repo_root))
+        payload = json.loads(cache.verify_effect("clean-install", output_format="json"))
+        result = payload["scenario_result"]
+        self.assertEqual(result["scenario"], "clean-install")
+        self.assertTrue(result["system_site_packages"])
+        self.assertFalse(result["network_required"])
+        self.assertTrue(result["install_ok"])
+        self.assertTrue(result["cli_help_ok"])
+        self.assertTrue(result["mcp_entry_help_ok"])
+        self.assertTrue(result["mcp_tools_ok"])
+        self.assertTrue(result["init_ok"])
+        self.assertTrue(result["doctor_json_ok"])
+        self.assertTrue(result["required_tools_present"])
+
+    def test_verify_effect_rc_evidence_bundle(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        cache = ExploreCache(str(repo_root))
+        cache.init()
+        payload = json.loads(cache.verify_effect("rc-evidence", output_format="json"))
+        result = payload["scenario_result"]
+        self.assertEqual(result["scenario"], "rc-evidence")
+        self.assertTrue(result["ready_without_pytest"])
+        self.assertFalse(result["pytest_gate"]["included"])
+        self.assertTrue(result["checks"]["real_use_dogfood"])
+        self.assertTrue(result["checks"]["new_project_onboarding"])
+        self.assertTrue(result["checks"]["release_packaging"])
+        self.assertTrue(result["checks"]["clean_install"])
+        self.assertTrue(result["checks"]["docs_check"])
+        self.assertTrue(result["checks"]["doctor_no_release_blockers"])
+        self.assertIn("doctor_desktop_workflow", result["advisory"])
+        self.assertIn("pytest -q", result["required_commands"])
 
     def test_subagent_session_parent_link(self):
         with tempfile.TemporaryDirectory() as tmp:

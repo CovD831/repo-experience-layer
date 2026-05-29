@@ -1,6 +1,6 @@
 # Explore Cache
 
-Explore Cache is a local passive code exploration cache for coding agents. It stores reusable repository exploration summaries on disk, checks git freshness before injecting them, and exposes CLI/MCP workflows for agent clients.
+Explore Cache is a local passive repo experience layer for coding agents. It compresses prior repository exploration into source-backed, freshness-aware, low-noise context signals so agents can read less, avoid repeated reasoning, reuse pitfalls and validation hints, and stay in control of task decisions.
 
 ## Read first
 
@@ -9,6 +9,13 @@ Explore Cache is a local passive code exploration cache for coding agents. It st
 - Agent usage guide: ./docs/agent-usage.md
 - Architecture: ./docs/architecture.md
 - Roadmap: ./docs/roadmap.md
+- Reference projects: ./docs/reference-projects.md
+- Reference analysis: ./docs/reference-analysis.md
+- Operational playbook: ./docs/operational-playbook.md
+- Release checklist: ./docs/release-checklist.md
+- RC evidence artifact: ./docs/rc-evidence-artifact.md
+- Release notes template: ./docs/release-notes-template.md
+- Known issues policy: ./docs/known-issues-policy.md
 - Documentation governance: ./docs/documentation-governance.md
 
 ## Agent integration guides
@@ -28,13 +35,15 @@ Explore Cache is a local passive code exploration cache for coding agents. It st
 - `explore-cache write --project . --task "..." --files ... --summary "..."`
 - `explore-cache viewer --project . --host 127.0.0.1 --port 37777`
 - `explore-cache docs check --project . --format text`
-- `explore-cache doctor --agent codex --project .`
 - `explore-cache conflicts scan --project . --apply`
 - `explore-cache sync status --project .`
+
+Release, Codex/MCP, quality, maintenance, and packaging gates live in ./docs/release-checklist.md. Known issue severity decisions live in ./docs/known-issues-policy.md. Do not copy those gate command bundles into other docs.
 
 ## Runtime policy for agents
 
 - Prefer `explore-workflow` before reading project code.
 - Near task wrap-up, call `explore-workflow` with `auto_end: true` when useful reusable understanding was formed.
 - Treat Explore Cache as passive memory. It should not make task decisions for the agent.
+- Prefer small, evidence-backed hints over large source replay. The project value comes from exploration compression, freshness, pitfall reuse, and context budget control.
 - Do not cache secrets, credentials, private keys, `.env` content, `<private>...</private>` blocks, generated artifacts, or vendor files.

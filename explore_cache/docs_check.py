@@ -9,6 +9,13 @@ LLMS_REQUIRED_REFS = [
     "README.md",
     "docs/index.md",
     "docs/agent-usage.md",
+    "docs/reference-projects.md",
+    "docs/reference-analysis.md",
+    "docs/operational-playbook.md",
+    "docs/release-checklist.md",
+    "docs/rc-evidence-artifact.md",
+    "docs/release-notes-template.md",
+    "docs/known-issues-policy.md",
 ]
 
 CODEX_REQUIRED_TERMS = [
@@ -28,6 +35,16 @@ AGENT_USAGE_REQUIRED_TERMS = [
     "Copilot",
     "Cline",
     "Roo Code",
+]
+
+RELEASE_GATE_ONLY_TERMS = [
+    "verify --project . --scenario real-use-dogfood --format text",
+    "verify --project . --scenario codex-desktop --format text",
+    "quality plan --project . --format json",
+    "report --project . --format json",
+    "ledger --project . --format text",
+    "explore_cache.cli mcp-tools",
+    "explore_cache.mcp_entry --help",
 ]
 
 
@@ -112,6 +129,23 @@ def check_docs(project: str | Path = ".") -> dict[str, Any]:
         )
     else:
         record("agent-usage-coverage", False, "docs/agent-usage.md is missing")
+
+    duplicated_gate_terms: list[str] = []
+    release_checklist = root / "docs" / "release-checklist.md"
+    for doc_path in [root / "README.md", root / "llms.txt", *sorted((root / "docs").glob("*.md"))]:
+        if doc_path == release_checklist or not doc_path.exists():
+            continue
+        text = doc_path.read_text(encoding="utf-8")
+        for term in RELEASE_GATE_ONLY_TERMS:
+            if term in text:
+                duplicated_gate_terms.append(f"{doc_path.relative_to(root).as_posix()}: {term}")
+    record(
+        "release-gate-single-source",
+        not duplicated_gate_terms,
+        "release gate commands are centralized in docs/release-checklist.md"
+        if not duplicated_gate_terms
+        else f"release gate commands duplicated outside checklist: {', '.join(duplicated_gate_terms)}",
+    )
 
     return {
         "ok": not errors,

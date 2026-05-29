@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import uuid
 import re
 import time
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .code_graph import discover_graph_files, graph_language_for_path, index_graph_file, should_index_graph_path
+from .config import doctor_codex
 from .deepseek import DeepSeekClient
+from .docs_check import check_docs
 from .git_utils import any_path_matches, file_exact_match, git_context, is_ancestor, merge_base, tracked_changes_since, uncommitted_changes, watched_dirs_from_files
 from .relations import RelationStore
 from .relations import (
@@ -81,6 +87,25 @@ AUTO_TAG_STOP_WORDS = {
 }
 
 GRAPH_LEAF_EVIDENCE_LIMIT = 20
+EXPERIENCE_LEAF_KINDS = {
+    "orientation",
+    "scope_hint",
+    "negative_hint",
+    "pitfall",
+    "failed_attempt",
+    "invariant",
+    "test_hint",
+}
+EXPERIENCE_READ_PLAN_SECTIONS = {
+    "orientation": "orientation_hints",
+    "scope_hint": "scope_hints",
+    "pitfall": "pitfalls",
+    "failed_attempt": "failed_attempts",
+    "negative_hint": "negative_hints",
+    "invariant": "validation_hints",
+    "test_hint": "validation_hints",
+    "test": "validation_hints",
+}
 GRAPH_QUERY_TOKEN_STOP_WORDS = {
     "src", "lib", "apps", "packages", "package", "test", "tests",
     "spec", "specs", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
@@ -450,6 +475,11 @@ class ExploreCache:
                 result_count=len(selected),
                 requested_limit=max_chunks,
             )
+            lookup_budget = self._lookup_context_budget(
+                selected=selected,
+                output_chars=0,
+                suppressed_selected=suppressed_selected,
+            )
             if output_format == "json":
                 payload = {
                     "query": query,
@@ -497,10 +527,18 @@ class ExploreCache:
                         for score, chunk, status in selected
                     ],
                     "leaf_hits": leaf_hits,
+                    "experience_hints": self._read_plan_experience_sections(leaf_hits),
+                    "context_budget": lookup_budget,
                     "more_candidates": extras,
                     "suppressed_results": [self._suppressed_lookup_entry(item) for item in suppressed_selected],
                     "performance": performance,
                 }
+                output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+                payload["context_budget"] = self._lookup_context_budget(
+                    selected=selected,
+                    output_chars=len(output_text),
+                    suppressed_selected=suppressed_selected,
+                )
                 output_text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
                 if session_id:
                     self.record_session_event(
@@ -1554,6 +1592,7 @@ class ExploreCache:
         read_plan = self._effectiveness_read_plan(sessions)
         repeat_reads = self._effectiveness_repeat_reads(sessions)
         saved_tokens = self._effectiveness_saved_tokens(sessions)
+        context_budget = self._effectiveness_context_budget(sessions, observability=observability)
         auto_write = observability.get("auto_write", {})
         health = self._effectiveness_health(
             observability=observability,
@@ -1569,12 +1608,20 @@ class ExploreCache:
                 "read_plan_observed_adoption_rate": read_plan["observed_adoption_rate"],
                 "estimated_saved_tokens_total": saved_tokens["estimated_saved_tokens_total"],
                 "saved_token_estimate_quality": saved_tokens["quality"],
+                "injected_tokens_estimate": context_budget["injected_tokens_estimate"],
+                "replaced_source_tokens_estimate": context_budget["replaced_source_tokens_estimate"],
+                "context_reduction_ratio": context_budget["context_reduction_ratio"],
+                "noise_score": context_budget["noise_score"],
+                "stale_suppression_count": context_budget["stale_suppression_count"],
+                "experience_leaf_reuse_count": context_budget["experience_leaf_reuse_count"],
+                "pitfall_reuse_count": context_budget["pitfall_reuse_count"],
                 "repeated_read_reduction_estimate": repeat_reads["reduction_estimate"],
                 "auto_write_top_skip_reason": auto_write.get("top_skip_reason"),
             },
             "read_plan": read_plan,
             "repeat_reads": repeat_reads,
             "saved_tokens": saved_tokens,
+            "context_budget": context_budget,
             "auto_write_skip_reasons": auto_write.get("skip_reasons", {}),
             "health": health,
         }
@@ -1696,6 +1743,71 @@ class ExploreCache:
             "estimated_source_tokens_total": source_token_total,
             "estimated_lookup_tokens_total": lookup_token_total,
             "quality": quality,
+        }
+
+    def _effectiveness_context_budget(self, sessions: list[SessionRecord], *, observability: dict[str, Any]) -> dict[str, Any]:
+        injected_tokens = 0.0
+        replaced_tokens = 0.0
+        stale_suppression_count = 0
+        lookup_events = 0
+        read_plan_events = 0
+        experience_leaf_reuse_count = 0
+        pitfall_reuse_count = 0
+        for session in sessions:
+            for event in session.events:
+                payload = event.get("payload") or {}
+                if not isinstance(payload, dict):
+                    continue
+                if event.get("type") == "lookup":
+                    lookup_events += 1
+                    injected_tokens += float(payload.get("estimated_lookup_tokens", 0.0) or 0.0)
+                    replaced_tokens += float(payload.get("estimated_source_tokens", 0.0) or 0.0)
+                    stale_suppression_count += int(payload.get("suppressed_results", 0) or 0)
+                elif event.get("type") == "read_plan":
+                    read_plan_events += 1
+                    section_counts = {
+                        key: int(payload.get(key, 0) or 0)
+                        for key in (
+                            "orientation_hints",
+                            "scope_hints",
+                            "pitfalls",
+                            "failed_attempts",
+                            "negative_hints",
+                            "validation_hints",
+                        )
+                    }
+                    experience_leaf_reuse_count += sum(section_counts.values())
+                    pitfall_reuse_count += section_counts["pitfalls"] + section_counts["failed_attempts"]
+
+        if replaced_tokens <= 0:
+            reduction_ratio = 0.0
+        else:
+            reduction_ratio = max(0.0, 1.0 - (injected_tokens / replaced_tokens))
+        read_plan = self._effectiveness_read_plan(sessions)
+        guardrail_warnings = len(observability.get("top_warnings", []) or [])
+        noise_score = 0.0
+        if lookup_events:
+            noise_score += min(0.35, stale_suppression_count / max(lookup_events, 1) * 0.05)
+        if read_plan.get("actionable_count", 0):
+            noise_score += max(0.0, 1.0 - read_plan.get("observed_adoption_rate", 0.0)) * 0.4
+        if reduction_ratio < 0.25 and lookup_events:
+            noise_score += 0.2
+        noise_score += min(0.2, guardrail_warnings * 0.05)
+        return {
+            "lookup_events": lookup_events,
+            "read_plan_events": read_plan_events,
+            "injected_tokens_estimate": injected_tokens,
+            "replaced_source_tokens_estimate": replaced_tokens,
+            "context_reduction_ratio": reduction_ratio,
+            "stale_suppression_count": stale_suppression_count,
+            "experience_leaf_reuse_count": experience_leaf_reuse_count,
+            "pitfall_reuse_count": pitfall_reuse_count,
+            "noise_score": min(noise_score, 1.0),
+            "noise_factors": {
+                "guardrail_warnings": guardrail_warnings,
+                "read_plan_observed_adoption_rate": read_plan.get("observed_adoption_rate", 0.0),
+                "low_reduction_ratio": reduction_ratio < 0.25 and lookup_events > 0,
+            },
         }
 
     def _effectiveness_health(
@@ -2017,15 +2129,48 @@ class ExploreCache:
                 )
             )
         for duplicate in leaf_quality.get("duplicate_signatures", [])[:20]:
+            signature = str(duplicate.get("signature") or "")
+            duplicate_kind = signature.split("|", 1)[0]
+            is_experience_duplicate = duplicate_kind in EXPERIENCE_LEAF_KINDS
             actions.append(
                 self._quality_action(
-                    "duplicate_leaf_review",
-                    "medium",
-                    f"Review duplicate leaf signature ({duplicate.get('count')} leaves)",
-                    "Duplicate leaf signatures may indicate shallow repeated cache writes.",
+                    "experience_leaf_review" if is_experience_duplicate else "duplicate_leaf_review",
+                    "high" if duplicate_kind in {"pitfall", "failed_attempt", "invariant"} else "medium",
+                    f"Review duplicate {duplicate_kind or 'leaf'} signature ({duplicate.get('count')} leaves)",
+                    "Duplicate pitfall/failed-attempt/invariant leaves may indicate repeated or conflicting experience."
+                    if is_experience_duplicate
+                    else "Duplicate leaf signatures may indicate shallow repeated cache writes.",
                     apply_supported=False,
                     command="explore-cache report --format json",
-                    metadata={"leaf_ids": duplicate.get("leaf_ids", []), "signature": duplicate.get("signature")},
+                    metadata={
+                        "leaf_ids": duplicate.get("leaf_ids", []),
+                        "signature": duplicate.get("signature"),
+                        "kind": duplicate_kind,
+                    },
+                )
+            )
+        if int(leaf_quality.get("stale_experience_leaves", 0) or 0):
+            actions.append(
+                self._quality_action(
+                    "experience_leaf_review",
+                    "high",
+                    "Review stale experience leaves",
+                    "Experience leaves marked stale/suppressed/conflicting/superseded should be verified before reuse.",
+                    apply_supported=False,
+                    command="explore-cache report --format json",
+                    metadata={"stale_experience_leaves": leaf_quality.get("stale_experience_leaves", 0)},
+                )
+            )
+        if int(leaf_quality.get("unsupported_experience_leaves", 0) or 0):
+            actions.append(
+                self._quality_action(
+                    "experience_leaf_review",
+                    "medium",
+                    "Review unsupported experience leaves",
+                    "Experience leaves without evidence or validation hints are weak pitfall/decision memory.",
+                    apply_supported=False,
+                    command="explore-cache report --format json",
+                    metadata={"unsupported_experience_leaves": leaf_quality.get("unsupported_experience_leaves", 0)},
                 )
             )
         for chunk in index.chunks.values():
@@ -2174,6 +2319,18 @@ class ExploreCache:
                     ):
                         value = str(payload.get(key) or "unknown")
                         target[value] = target.get(value, 0) + 1
+                    for section in (
+                        "orientation_hints",
+                        "scope_hints",
+                        "pitfalls",
+                        "failed_attempts",
+                        "negative_hints",
+                        "validation_hints",
+                    ):
+                        count = int(payload.get(section, 0) or 0)
+                        if count:
+                            key = f"{section}:{count}"
+                            next_actions[key] = next_actions.get(key, 0) + 1
         return {
             "lookup_count": lookup_count,
             "lookup_hits": lookup_hits,
@@ -2196,6 +2353,7 @@ class ExploreCache:
             "graph_imports_attached": 0,
             "graph_references_attached": 0,
         }
+        experience_stats: dict[str, int] = {}
         for session in sessions:
             write_result = session.write_result or {}
             if not isinstance(write_result, dict):
@@ -2207,6 +2365,9 @@ class ExploreCache:
                 skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
             for key in graph_stats:
                 graph_stats[key] += int(write_result.get(key, 0) or 0)
+            for kind in write_result.get("leaf_kinds", []) or []:
+                if kind in EXPERIENCE_LEAF_KINDS:
+                    experience_stats[kind] = experience_stats.get(kind, 0) + 1
         attempts = sum(decisions.values())
         success = decisions.get("written", 0) + decisions.get("updated", 0)
         top_skip_reason = None
@@ -2218,6 +2379,7 @@ class ExploreCache:
             "success_rate": 0.0 if attempts == 0 else success / attempts,
             "skip_reasons": skip_reasons,
             "top_skip_reason": top_skip_reason,
+            "experience_leaf_writes": experience_stats,
             **graph_stats,
         }
 
@@ -2232,6 +2394,10 @@ class ExploreCache:
         missing_evidence = 0
         low_quality = 0
         graph_evidence_leaves = 0
+        experience_leaves = 0
+        stale_experience_leaves = 0
+        unsupported_experience_leaves = 0
+        experience_by_quality_state: dict[str, int] = {}
         for leaf in leaves:
             by_kind[leaf.kind] = by_kind.get(leaf.kind, 0) + 1
             if not leaf.evidence.strip():
@@ -2240,6 +2406,14 @@ class ExploreCache:
                 low_quality += 1
             if leaf.metadata.get("graph_symbols") or leaf.metadata.get("graph_imports") or leaf.metadata.get("graph_references"):
                 graph_evidence_leaves += 1
+            if leaf.kind in EXPERIENCE_LEAF_KINDS:
+                experience_leaves += 1
+                quality_state = str(leaf.metadata.get("quality_state") or "fresh")
+                experience_by_quality_state[quality_state] = experience_by_quality_state.get(quality_state, 0) + 1
+                if quality_state in {"stale", "suppressed", "conflicting", "superseded"}:
+                    stale_experience_leaves += 1
+                if not leaf.evidence.strip() and not leaf.metadata.get("validation_hint"):
+                    unsupported_experience_leaves += 1
         total = len(leaves)
         return {
             "total_leaves": total,
@@ -2254,6 +2428,11 @@ class ExploreCache:
             "graph_symbols": 0,
             "graph_imports": 0,
             "graph_references": 0,
+            "experience_leaves": experience_leaves,
+            "experience_leaf_coverage": 0.0 if total == 0 else experience_leaves / total,
+            "experience_by_quality_state": experience_by_quality_state,
+            "stale_experience_leaves": stale_experience_leaves,
+            "unsupported_experience_leaves": unsupported_experience_leaves,
         }
 
     def _observability_graph_health(self, index: IndexData, sessions: list[SessionRecord]) -> dict[str, Any]:
@@ -2634,7 +2813,7 @@ class ExploreCache:
         return self._workflow_response(payload, response_mode)
 
     def _read_plan_telemetry_payload(self, read_plan: dict[str, Any]) -> dict[str, Any]:
-        return {
+        payload = {
             "cache_confidence": read_plan.get("cache_confidence"),
             "memory_confidence": read_plan.get("memory_confidence"),
             "graph_confidence": read_plan.get("graph_confidence"),
@@ -2646,6 +2825,9 @@ class ExploreCache:
             "read_files_if_needed_files": list(read_plan.get("read_files_if_needed") or [])[:8],
             "expand_next": len(read_plan.get("expand_next") or []),
         }
+        for section in set(EXPERIENCE_READ_PLAN_SECTIONS.values()):
+            payload[section] = len(read_plan.get(section) or [])
+        return payload
 
     def _workflow_should_lookup(self, *, lookup_mode: str, lifecycle_phase: str, has_query: bool) -> bool:
         if not has_query or lookup_mode == "never":
@@ -2786,6 +2968,7 @@ class ExploreCache:
         recommended_symbols = self._graph_recommend_symbols(query)
         impact_files = self._graph_impact_recommendations(query)
         graph_confidence = "high" if recommended_symbols else ("medium" if impact_files else "none")
+        experience_sections = self._read_plan_experience_sections(leaf_hits)
         for symbol in recommended_symbols[:3]:
             expand_next.append(
                 {
@@ -2825,8 +3008,97 @@ class ExploreCache:
             "impact_files": impact_files,
             "expand_next": expand_next,
             "read_files_if_needed": read_files_if_needed,
+            "suggested_first_reads": read_files_if_needed[:3],
+            "defer_reads": self._read_plan_defer_reads(experience_sections.get("negative_hints", [])),
+            "why_less": self._read_plan_why_less(
+                memory_confidence=memory_confidence,
+                graph_confidence=graph_confidence,
+                experience_sections=experience_sections,
+            ),
+            "why_first_reads": self._read_plan_why_first_reads(read_files_if_needed, recommended_symbols, recommended_leaf_hits),
             "reason": reason,
+            **experience_sections,
         }
+
+    def _read_plan_experience_sections(self, leaf_hits: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        sections: dict[str, list[dict[str, Any]]] = {
+            section: []
+            for section in sorted(set(EXPERIENCE_READ_PLAN_SECTIONS.values()))
+        }
+        for hit in leaf_hits:
+            section = EXPERIENCE_READ_PLAN_SECTIONS.get(str(hit.get("kind") or ""))
+            if not section:
+                continue
+            metadata = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
+            sections[section].append(
+                {
+                    "kind": hit.get("kind"),
+                    "title": hit.get("title"),
+                    "summary": hit.get("summary"),
+                    "evidence": hit.get("evidence"),
+                    "files": list(hit.get("files") or [])[:5],
+                    "citation_uri": hit.get("citation_uri"),
+                    "applicability": metadata.get("applicability"),
+                    "validation_hint": metadata.get("validation_hint"),
+                    "confidence": metadata.get("confidence"),
+                    "source_kind": hit.get("source_kind"),
+                    "source_root": hit.get("source_root"),
+                }
+            )
+        return {section: items[:3] for section, items in sections.items()}
+
+    def _read_plan_why_less(
+        self,
+        *,
+        memory_confidence: str,
+        graph_confidence: str,
+        experience_sections: dict[str, list[dict[str, Any]]],
+    ) -> str:
+        experience_count = sum(len(items) for items in experience_sections.values())
+        if experience_count:
+            return "Use grouped experience hints first; they summarize prior pitfalls, scope, and validation paths before reading source."
+        if memory_confidence in {"high", "medium"}:
+            return "Use matching cache leaves/chunks first, then read only files that remain relevant."
+        if graph_confidence in {"high", "medium"}:
+            return "Use graph-localized files first instead of scanning the repository."
+        return "No reliable cache context is available; explore normally."
+
+    def _read_plan_why_first_reads(
+        self,
+        read_files_if_needed: list[str],
+        recommended_symbols: list[dict[str, Any]],
+        recommended_leaf_hits: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        reasons: list[dict[str, Any]] = []
+        symbol_files = {item.get("file"): item for item in recommended_symbols if item.get("file")}
+        leaf_files: set[str] = set()
+        for hit in recommended_leaf_hits:
+            leaf_files.update(str(file) for file in hit.get("files") or [])
+        for file in read_files_if_needed[:5]:
+            if file in symbol_files:
+                symbol = symbol_files[file]
+                reason = f"Graph match: {symbol.get('qualname') or symbol.get('name')}"
+            elif file in leaf_files:
+                reason = "Matched prior leaf evidence."
+            else:
+                reason = "Related impact or memory file."
+            reasons.append({"file": file, "reason": reason})
+        return reasons
+
+    def _read_plan_defer_reads(self, negative_hints: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        deferred: list[dict[str, Any]] = []
+        for hint in negative_hints:
+            files = [file for file in hint.get("files") or [] if file]
+            if not files:
+                continue
+            deferred.append(
+                {
+                    "files": files[:5],
+                    "unless": hint.get("applicability") or "the negative hint no longer applies",
+                    "citation_uri": hint.get("citation_uri"),
+                }
+            )
+        return deferred[:3]
 
     def _ordered_limited_files(self, files: list[str], *, limit: int) -> list[str]:
         ordered: list[str] = []
@@ -3148,8 +3420,29 @@ class ExploreCache:
             f"auto_write_success_rate_delta: {payload['delta']['auto_write_success_rate']:.3f}",
             f"estimated_saved_tokens_total_delta: {payload['delta']['estimated_saved_tokens_total']}",
             f"effectiveness_delta: {json.dumps(payload['delta']['effectiveness'], ensure_ascii=False, sort_keys=True)}",
+            f"scenario_result: {json.dumps(self._compact_verify_scenario_result(scenario_result), ensure_ascii=False, sort_keys=True)}",
         ]
         return "\n".join(lines) + "\n"
+
+    def _compact_verify_scenario_result(self, scenario_result: dict[str, Any]) -> dict[str, Any]:
+        noisy_keys = {"start", "observe", "wrap"}
+        compact: dict[str, Any] = {}
+        for key, value in scenario_result.items():
+            if key in noisy_keys:
+                continue
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                compact[key] = value
+            elif isinstance(value, list):
+                compact[key] = value[:5]
+            elif isinstance(value, dict):
+                nested = {
+                    nested_key: nested_value
+                    for nested_key, nested_value in value.items()
+                    if isinstance(nested_value, (str, int, float, bool)) or nested_value is None
+                }
+                if nested:
+                    compact[key] = nested
+        return compact
 
     def _effectiveness_delta(self, before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         numeric_keys = {
@@ -3157,6 +3450,13 @@ class ExploreCache:
             "read_plan_observed_adoption_rate",
             "estimated_saved_tokens_total",
             "repeated_read_reduction_estimate",
+            "injected_tokens_estimate",
+            "replaced_source_tokens_estimate",
+            "context_reduction_ratio",
+            "noise_score",
+            "stale_suppression_count",
+            "experience_leaf_reuse_count",
+            "pitfall_reuse_count",
         }
         delta: dict[str, Any] = {}
         for key in numeric_keys:
@@ -3558,6 +3858,19 @@ class ExploreCache:
                     metadata=dict(base_metadata),
                 )
             )
+        leaves.extend(
+            self._extract_experience_leaves(
+                chunk_id=chunk_id,
+                task=task,
+                files=files,
+                tags=tags,
+                summary=summary,
+                events=events or [],
+                source_kind=source_kind,
+                source_root=source_root,
+                base_metadata=base_metadata,
+            )
+        )
         leaves, skipped = self._filter_and_dedupe_leaves(leaves)
         graph_stats = {
             "graph_files_indexed": int(graph_evidence.get("graph_files_indexed", 0) or 0),
@@ -3609,6 +3922,182 @@ class ExploreCache:
             if name:
                 names.append(str(name))
         return sorted(set(names))
+
+    def _extract_experience_leaves(
+        self,
+        *,
+        chunk_id: str,
+        task: str,
+        files: list[str],
+        tags: list[str],
+        summary: str,
+        events: list[dict[str, Any]],
+        source_kind: str,
+        source_root: str,
+        base_metadata: dict[str, Any],
+    ) -> list[ChunkLeafRecord]:
+        candidates: list[dict[str, Any]] = []
+        for source, text in self._experience_source_texts(summary, events):
+            for sentence in self._experience_sentences(text):
+                candidate = self._experience_candidate_from_sentence(sentence, source=source)
+                if candidate:
+                    candidates.append(candidate)
+        for command in self._extract_test_commands(events):
+            candidates.append(
+                {
+                    "kind": "test_hint",
+                    "summary": f"Run `{command}` to validate related changes.",
+                    "evidence": f"Event command: {command}",
+                    "applicability": "When touching the explored files or behavior.",
+                    "validation_hint": command,
+                    "confidence": "high",
+                }
+            )
+
+        leaves: list[ChunkLeafRecord] = []
+        seen: set[tuple[str, str]] = set()
+        for candidate in candidates:
+            kind = str(candidate["kind"])
+            candidate_summary = sanitize_summary(str(candidate["summary"]))
+            key = (kind, self._normalize_leaf_summary(candidate_summary))
+            if kind not in EXPERIENCE_LEAF_KINDS or key in seen:
+                continue
+            seen.add(key)
+            idx = len(leaves) + 1
+            metadata = dict(base_metadata)
+            metadata.update(
+                {
+                    "applicability": candidate.get("applicability") or f"Tasks related to: {task}",
+                    "confidence": candidate.get("confidence") or "medium",
+                    "quality_state": "fresh",
+                    "validation_hint": candidate.get("validation_hint") or "Re-read the cited files before relying on this hint.",
+                }
+            )
+            leaves.append(
+                ChunkLeafRecord(
+                    id=f"{chunk_id}--{kind}-{idx}-{self._signature([kind, candidate_summary])[:8]}",
+                    chunk_id=chunk_id,
+                    anchor=f"{kind}-{idx}",
+                    title=self._experience_leaf_title(kind),
+                    kind=kind,
+                    source_kind=source_kind,
+                    source_root=source_root,
+                    files=files,
+                    tags=sorted(set(tags + ["experience", kind])),
+                    summary=candidate_summary,
+                    evidence=str(candidate.get("evidence") or f"Task: {task}"),
+                    metadata=metadata,
+                )
+            )
+            if len(leaves) >= 8:
+                break
+        return leaves
+
+    def _experience_source_texts(self, summary: str, events: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        texts: list[tuple[str, str]] = []
+        if summary.strip():
+            texts.append(("summary", summary))
+        for event in events:
+            payload = event.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            values = [
+                payload.get("summary"),
+                payload.get("message"),
+                payload.get("body"),
+                payload.get("command"),
+                payload.get("cmd"),
+                payload.get("error"),
+            ]
+            text = " ".join(str(value) for value in values if value).strip()
+            if text:
+                texts.append((str(event.get("type") or "event"), text))
+        return texts
+
+    def _experience_sentences(self, text: str) -> list[str]:
+        stripped = strip_private_blocks(text)
+        parts = re.split(r"(?:\n+|[.;]\s+|(?:^|\n)\s*[-*]\s+)", stripped)
+        sentences: list[str] = []
+        for part in parts:
+            sentence = re.sub(r"\s+", " ", part).strip(" -\t\r\n")
+            if len(sentence) >= 20:
+                sentences.append(sentence)
+        return sentences[:12]
+
+    def _experience_candidate_from_sentence(self, sentence: str, *, source: str) -> dict[str, Any] | None:
+        lowered = sentence.lower()
+        evidence = f"{source}: {sentence}"
+        if (
+            re.search(r"\b(tried|attempted)\b.*\b(failed|did not work|didn't work|does not work|doesn't work)\b", lowered)
+            or re.search(r"\bfailed attempt\b", lowered)
+            or re.search(r"\b(?:failed|fails)\b.*\bbecause\b", lowered)
+        ):
+            return {
+                "kind": "failed_attempt",
+                "summary": f"Failed attempt: {sentence}",
+                "evidence": evidence,
+                "applicability": "When considering the same implementation path.",
+                "validation_hint": "Verify the failure still applies before avoiding this path.",
+                "confidence": "high",
+            }
+        if re.search(r"\b(do not|don't|avoid|skip)\b.*\b(unless|except when)\b", lowered):
+            return {
+                "kind": "negative_hint",
+                "summary": f"Negative hint: {sentence}",
+                "evidence": evidence,
+                "applicability": "Defer this path unless the stated condition is met.",
+                "validation_hint": "Check whether the exception condition now applies.",
+                "confidence": "high",
+            }
+        if re.search(r"\b(must preserve|must keep|must remain|never change|invariant)\b", lowered):
+            return {
+                "kind": "invariant",
+                "summary": f"Invariant: {sentence}",
+                "evidence": evidence,
+                "applicability": "When changing the explored files or behavior.",
+                "validation_hint": "Run focused tests or inspect callers to confirm the invariant still holds.",
+                "confidence": "high",
+            }
+        if re.search(r"\b(pitfall|gotcha|fragile|be careful|watch out|trap)\b", lowered):
+            return {
+                "kind": "pitfall",
+                "summary": f"Pitfall: {sentence}",
+                "evidence": evidence,
+                "applicability": "When working in this area again.",
+                "validation_hint": "Re-read the cited files and verify the constraint before editing.",
+                "confidence": "medium",
+            }
+        if re.search(r"\b(start|begin|look first)\b.*\b(in|with|at)\b", lowered):
+            return {
+                "kind": "scope_hint",
+                "summary": f"Scope hint: {sentence}",
+                "evidence": evidence,
+                "applicability": "When localizing similar work.",
+                "validation_hint": "Use this as the first read, then confirm with current code.",
+                "confidence": "medium",
+            }
+        if re.search(r"\brun\b.*\b(after|when|before)\b.*\b(touching|changing|editing|release|verify|validate)\b", lowered):
+            return {
+                "kind": "test_hint",
+                "summary": f"Test hint: {sentence}",
+                "evidence": evidence,
+                "applicability": "When making the described change.",
+                "validation_hint": sentence,
+                "confidence": "medium",
+            }
+        return None
+
+    def _experience_leaf_title(self, kind: str) -> str:
+        titles = {
+            "orientation": "Orientation",
+            "scope_hint": "Scope hint",
+            "negative_hint": "Negative hint",
+            "pitfall": "Pitfall",
+            "failed_attempt": "Failed attempt",
+            "invariant": "Invariant",
+            "test_hint": "Test hint",
+        }
+        return titles.get(kind, kind.replace("_", " ").title())
 
     def _filter_and_dedupe_leaves(self, leaves: list[ChunkLeafRecord]) -> tuple[list[ChunkLeafRecord], int]:
         filtered: list[ChunkLeafRecord] = []
@@ -4683,6 +5172,37 @@ class ExploreCache:
             total += self._session_lookup_saved_tokens(session)
         return total
 
+    def _lookup_context_budget(
+        self,
+        *,
+        selected: list[tuple[float, ChunkRecord, str]],
+        output_chars: int,
+        suppressed_selected: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        source_chars = self._estimate_unique_source_chars([chunk for _, chunk, _ in selected])
+        replaced_tokens = self._estimate_tokens(source_chars)
+        injected_tokens = self._estimate_tokens(output_chars)
+        reduction_ratio = 0.0 if replaced_tokens <= 0 else max(0.0, 1.0 - (injected_tokens / replaced_tokens))
+        stale_suppression_count = len([item for item in suppressed_selected if item.get("status") not in {"fresh", "warm"}])
+        if not selected:
+            why_less = "No cache context was injected; read files normally."
+        elif reduction_ratio > 0:
+            why_less = "Lookup injects compact chunk/leaf context instead of rereading full matched source files."
+        else:
+            why_less = "Lookup context is not smaller than the matched source estimate; narrow the query or lower detail_level."
+        noise_score = 0.0
+        if selected and reduction_ratio < 0.25:
+            noise_score += 0.4
+        noise_score += min(0.4, len(suppressed_selected) * 0.05)
+        return {
+            "injected_tokens_estimate": injected_tokens,
+            "replaced_source_tokens_estimate": replaced_tokens,
+            "context_reduction_ratio": reduction_ratio,
+            "stale_suppression_count": stale_suppression_count,
+            "noise_score": min(noise_score, 1.0),
+            "why_less": why_less,
+        }
+
     def _lookup_event_payload(
         self,
         *,
@@ -4907,6 +5427,16 @@ class ExploreCache:
             return self._run_stale_graph_scenario()
         if scenario == "codex-desktop":
             return self._run_codex_desktop_scenario()
+        if scenario == "real-use-dogfood":
+            return self._run_real_use_dogfood_scenario()
+        if scenario == "new-project-onboarding":
+            return self._run_new_project_onboarding_scenario()
+        if scenario == "release-packaging":
+            return self._run_release_packaging_scenario()
+        if scenario == "clean-install":
+            return self._run_clean_install_scenario()
+        if scenario == "rc-evidence":
+            return self._run_rc_evidence_scenario()
         if scenario == "quiet":
             return self._run_quiet_scenario()
         if scenario == "recall":
@@ -5017,6 +5547,454 @@ class ExploreCache:
             "same_session": start.get("session_id") == wrap.get("session_id"),
             "start": start,
             "wrap": wrap,
+        }
+
+    def _run_real_use_dogfood_scenario(self) -> dict[str, Any]:
+        seed_files = self._dogfood_seed_files()
+        if not seed_files:
+            return {"scenario": "real-use-dogfood", "skipped": True, "reason": "no_safe_seed_files"}
+        self.write(
+            "dogfood real workflow seed",
+            seed_files,
+            tags=["dogfood", "real-use"],
+            summary=f"Dogfood workflow seed covers {', '.join(seed_files)}.",
+        )
+        thread_id = f"dogfood-real-use-{uuid.uuid4()}"
+        query = "dogfood real workflow " + " ".join(Path(path).stem for path in seed_files)
+        start = self.observe_and_maybe_write(
+            task="dogfood real workflow adoption",
+            lookup_query=query,
+            thread_id=thread_id,
+            lifecycle_phase="task_start",
+            lookup_mode="always",
+            response_mode="minimal",
+        )
+        observe = self.observe_and_maybe_write(
+            session_id=start.get("session_id"),
+            thread_id=thread_id,
+            task="dogfood real workflow adoption",
+            lookup_query=query,
+            lifecycle_phase="observe",
+            events=[
+                {"type": "read_file", "payload": {"path": path}}
+                for path in seed_files
+            ],
+            files=seed_files,
+            lookup_mode="auto",
+            response_mode="minimal",
+        )
+        wrap = self.observe_and_maybe_write(
+            session_id=start.get("session_id"),
+            thread_id=thread_id,
+            lifecycle_phase="wrap_up",
+            auto_end=True,
+            lookup_mode="auto",
+            response_mode="silent",
+            files=seed_files,
+            summary=f"Dogfood workflow verified read adoption and wrap-up for {', '.join(seed_files)}.",
+            tags=["dogfood", "real-use"],
+        )
+        report = json.loads(self.report("json"))
+        session_health = report.get("observability", {}).get("session_health", {})
+        effectiveness = report.get("effectiveness", {}).get("summary", {})
+        lifecycle_ok = start.get("session_id") == wrap.get("session_id") and wrap.get("status") == "ended"
+        read_plan = start.get("read_plan") or {}
+        return {
+            "scenario": "real-use-dogfood",
+            "thread_id": thread_id,
+            "files": seed_files,
+            "same_session": start.get("session_id") == wrap.get("session_id"),
+            "lifecycle_ok": lifecycle_ok,
+            "lookup_hit": bool(start.get("lookup_hit")),
+            "read_plan_next_action": read_plan.get("next_action"),
+            "observed_files": observe.get("files") or seed_files,
+            "wrap_status": wrap.get("status"),
+            "write_decision": wrap.get("write_decision") or wrap.get("decision"),
+            "session_health": {
+                "desktop_lifecycle": session_health.get("desktop_lifecycle"),
+                "workflow_adoption_rate": session_health.get("workflow_adoption_rate"),
+                "thread_bound_sessions": session_health.get("thread_bound_sessions"),
+            },
+            "effectiveness": {
+                "cache_trust": effectiveness.get("cache_trust"),
+                "read_plan_observed_adoption_rate": effectiveness.get("read_plan_observed_adoption_rate"),
+            },
+            "start": start,
+            "observe": observe,
+            "wrap": wrap,
+        }
+
+    def _dogfood_seed_files(self) -> list[str]:
+        preferred = ["docs/roadmap.md", "docs/PROGRESS.md", "README.md"]
+        existing = [
+            path
+            for path in preferred
+            if (self.project_root / path).is_file() and not is_sensitive_path(path)
+        ]
+        if len(existing) >= 2:
+            return existing[:3]
+        fallback: list[str] = []
+        for candidate in self.project_root.rglob("*"):
+            if not candidate.is_file():
+                continue
+            rel = candidate.relative_to(self.project_root).as_posix()
+            if rel.startswith(".git/") or is_sensitive_path(rel):
+                continue
+            fallback.append(rel)
+            if len(fallback) >= 3:
+                break
+        return fallback
+
+    def _run_new_project_onboarding_scenario(self) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "README.md").write_text("New onboarding project\n", encoding="utf-8")
+            (root / "src" / "app.py").write_text(
+                "def app_entry():\n"
+                "    return 'ready'\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_app.py").write_text(
+                "from src.app import app_entry\n\n"
+                "def test_app_entry():\n"
+                "    assert app_entry() == 'ready'\n",
+                encoding="utf-8",
+            )
+
+            cache = ExploreCache(str(root))
+            init_result = cache.init()
+            cold_thread = f"new-project-cold-{uuid.uuid4()}"
+            cold_start = cache.observe_and_maybe_write(
+                task="new project onboarding cold start",
+                lookup_query="app_entry onboarding smoke",
+                thread_id=cold_thread,
+                lifecycle_phase="task_start",
+                lookup_mode="always",
+                response_mode="minimal",
+            )
+            observe = cache.observe_and_maybe_write(
+                session_id=cold_start.get("session_id"),
+                thread_id=cold_thread,
+                lifecycle_phase="observe",
+                events=[
+                    {"type": "read_file", "payload": {"path": "src/app.py"}},
+                    {"type": "read_file", "payload": {"path": "tests/test_app.py"}},
+                    {"type": "command", "payload": {"command": "python -m pytest tests/test_app.py -q"}},
+                ],
+                files=["src/app.py", "tests/test_app.py"],
+                lookup_mode="never",
+                response_mode="minimal",
+            )
+            wrap = cache.observe_and_maybe_write(
+                session_id=cold_start.get("session_id"),
+                thread_id=cold_thread,
+                lifecycle_phase="wrap_up",
+                auto_end=True,
+                lookup_mode="auto",
+                response_mode="silent",
+                files=["src/app.py", "tests/test_app.py"],
+                summary=(
+                    "Start in src/app.py for app_entry onboarding changes. "
+                    "Run python -m pytest tests/test_app.py -q after touching app_entry."
+                ),
+                tags=["onboarding", "smoke"],
+            )
+
+            warm_thread = f"new-project-warm-{uuid.uuid4()}"
+            warm_start = cache.observe_and_maybe_write(
+                task="new project onboarding warm reuse",
+                lookup_query="app_entry pytest onboarding",
+                thread_id=warm_thread,
+                lifecycle_phase="task_start",
+                lookup_mode="always",
+                response_mode="minimal",
+            )
+            warm_wrap = cache.observe_and_maybe_write(
+                thread_id=warm_thread,
+                lifecycle_phase="wrap_up",
+                auto_end=True,
+                no_cache=True,
+                lookup_mode="auto",
+                response_mode="silent",
+            )
+            report = json.loads(cache.report("json"))
+            doctor = doctor_codex(str(root))
+            return {
+                "scenario": "new-project-onboarding",
+                "project_root": str(root),
+                "init_ok": Path(init_result["cache_dir"]).is_dir(),
+                "cold_next_action": (cold_start.get("read_plan") or {}).get("next_action"),
+                "cold_lookup_hit": cold_start.get("lookup_hit"),
+                "observed_files": observe.get("files") or ["src/app.py", "tests/test_app.py"],
+                "wrap_status": wrap.get("status"),
+                "write_decision": (wrap.get("write_decision") or {}).get("decision"),
+                "warm_lookup_hit": warm_start.get("lookup_hit"),
+                "warm_next_action": (warm_start.get("read_plan") or {}).get("next_action"),
+                "warm_same_session_closed": warm_start.get("session_id") == warm_wrap.get("session_id") and warm_wrap.get("status") == "ended",
+                "chunks": report.get("chunks"),
+                "cache_trust": report.get("effectiveness", {}).get("summary", {}).get("cache_trust"),
+                "desktop_workflow_ready": report.get("observability", {}).get("session_health", {}).get("desktop_workflow_ready"),
+                "doctor_runtime_ready": doctor.get("metrics", {}).get("runtime_ready"),
+                "doctor_desktop_workflow_ready": doctor.get("metrics", {}).get("desktop_workflow_ready"),
+            }
+
+    def _run_release_packaging_scenario(self) -> dict[str, Any]:
+        commands = {
+            "cli_help": [sys.executable, "-m", "explore_cache.cli", "--help"],
+            "mcp_entry_help": [sys.executable, "-m", "explore_cache.mcp_entry", "--help"],
+            "mcp_tools": [sys.executable, "-m", "explore_cache.cli", "mcp-tools"],
+        }
+        results: dict[str, Any] = {}
+        outputs: dict[str, str] = {}
+        for name, command in commands.items():
+            completed = subprocess.run(
+                command,
+                cwd=self.project_root,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            outputs[name] = completed.stdout
+            results[name] = {
+                "ok": completed.returncode == 0,
+                "returncode": completed.returncode,
+                "stdout_preview": completed.stdout[:500],
+                "stderr_preview": completed.stderr[:500],
+            }
+
+        manifest: dict[str, Any] = {}
+        if results["mcp_tools"]["ok"]:
+            try:
+                manifest = json.loads(outputs["mcp_tools"])
+            except json.JSONDecodeError as exc:
+                results["mcp_tools"]["ok"] = False
+                results["mcp_tools"]["error"] = str(exc)
+
+        tools = {tool.get("name") for tool in manifest.get("tools", []) if isinstance(tool, dict)}
+        required_tools = {
+            "explore-workflow",
+            "explore_workflow",
+            "lookup",
+            "write",
+            "report",
+            "doctor",
+            "ledger",
+            "quality",
+        }
+        missing_tools = sorted(required_tools - tools)
+        return {
+            "scenario": "release-packaging",
+            "project_root": str(self.project_root),
+            "cli_help_ok": results["cli_help"]["ok"],
+            "mcp_entry_help_ok": results["mcp_entry_help"]["ok"],
+            "mcp_tools_ok": results["mcp_tools"]["ok"],
+            "required_tools_present": not missing_tools,
+            "missing_tools": missing_tools,
+            "tool_count": len(tools),
+            "commands": results,
+        }
+
+    def _run_clean_install_scenario(self) -> dict[str, Any]:
+        def run_step(name: str, command: list[str], *, cwd: Path) -> dict[str, Any]:
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=cwd,
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                    env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_CACHE_DIR": "1"},
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return {
+                    "name": name,
+                    "ok": False,
+                    "returncode": None,
+                    "command": command,
+                    "stdout_preview": "",
+                    "stderr_preview": str(exc)[:500],
+                    "stdout": "",
+                    "error": type(exc).__name__,
+                }
+            return {
+                "name": name,
+                "ok": completed.returncode == 0,
+                "returncode": completed.returncode,
+                "command": command,
+                "stdout_preview": completed.stdout[:500],
+                "stderr_preview": completed.stderr[:500],
+                "stdout": completed.stdout,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            venv_dir = root / "venv"
+            target_project = root / "project"
+            target_project.mkdir()
+            bin_dir = venv_dir / ("Scripts" if sys.platform == "win32" else "bin")
+            python_bin = bin_dir / ("python.exe" if sys.platform == "win32" else "python")
+            explore_cache_bin = bin_dir / ("explore-cache.exe" if sys.platform == "win32" else "explore-cache")
+            explore_cache_mcp_bin = bin_dir / ("explore-cache-mcp.exe" if sys.platform == "win32" else "explore-cache-mcp")
+
+            steps = [
+                run_step("venv", [sys.executable, "-m", "venv", "--system-site-packages", str(venv_dir)], cwd=self.project_root),
+                run_step("install", [str(python_bin), "-m", "pip", "install", "--no-index", "--no-build-isolation", "-e", str(self.project_root)], cwd=self.project_root),
+                run_step("cli_help", [str(explore_cache_bin), "--help"], cwd=target_project),
+                run_step("mcp_entry_help", [str(explore_cache_mcp_bin), "--help"], cwd=target_project),
+                run_step("mcp_tools", [str(explore_cache_bin), "mcp-tools"], cwd=target_project),
+                run_step("init", [str(explore_cache_bin), "init", "--project", str(target_project)], cwd=target_project),
+                run_step("doctor", [str(explore_cache_bin), "doctor", "--agent", "codex", "--project", str(target_project), "--format", "json"], cwd=target_project),
+            ]
+
+            step_map = {step["name"]: step for step in steps}
+            manifest: dict[str, Any] = {}
+            if step_map["mcp_tools"]["ok"]:
+                try:
+                    manifest = json.loads(step_map["mcp_tools"]["stdout"])
+                except json.JSONDecodeError as exc:
+                    step_map["mcp_tools"]["ok"] = False
+                    step_map["mcp_tools"]["error"] = str(exc)
+            tools = {tool.get("name") for tool in manifest.get("tools", []) if isinstance(tool, dict)}
+            doctor_payload: dict[str, Any] = {}
+            if step_map["doctor"]["ok"]:
+                try:
+                    doctor_payload = json.loads(step_map["doctor"]["stdout"])
+                except json.JSONDecodeError as exc:
+                    step_map["doctor"]["ok"] = False
+                    step_map["doctor"]["error"] = str(exc)
+
+            required_tools = {"explore-workflow", "explore_workflow", "lookup", "write", "report", "doctor"}
+            missing_tools = sorted(required_tools - tools)
+            return {
+                "scenario": "clean-install",
+                "project_root": str(self.project_root),
+                "isolated": False,
+                "system_site_packages": True,
+                "network_required": False,
+                "venv_ok": step_map["venv"]["ok"],
+                "install_ok": step_map["install"]["ok"],
+                "cli_help_ok": step_map["cli_help"]["ok"],
+                "mcp_entry_help_ok": step_map["mcp_entry_help"]["ok"],
+                "mcp_tools_ok": step_map["mcp_tools"]["ok"],
+                "init_ok": step_map["init"]["ok"] and (target_project / "explore-cache" / "index.json").exists(),
+                "doctor_json_ok": step_map["doctor"]["ok"] and bool(doctor_payload),
+                "required_tools_present": not missing_tools,
+                "missing_tools": missing_tools,
+                "tool_count": len(tools),
+                "doctor_release_blocking": bool((doctor_payload.get("severity") or {}).get("release_blocking", False)),
+                "steps": {step["name"]: {key: value for key, value in step.items() if key != "stdout"} for step in steps},
+            }
+
+    def _run_rc_evidence_scenario(self) -> dict[str, Any]:
+        dogfood = self._run_real_use_dogfood_scenario()
+        onboarding = self._run_new_project_onboarding_scenario()
+        packaging = self._run_release_packaging_scenario()
+        clean_install = self._run_clean_install_scenario()
+        docs = check_docs(self.project_root)
+        doctor = doctor_codex(str(self.project_root))
+        doctor_metrics = doctor.get("metrics", {})
+        doctor_severity = doctor.get("severity", {})
+
+        checks = {
+            "real_use_dogfood": bool(dogfood.get("lifecycle_ok") and dogfood.get("lookup_hit")),
+            "new_project_onboarding": bool(
+                onboarding.get("init_ok")
+                and onboarding.get("wrap_status") == "ended"
+                and onboarding.get("write_decision") in {"written", "updated"}
+                and (onboarding.get("warm_lookup_hit") or {}).get("matched_chunks", 0) >= 1
+                and onboarding.get("warm_same_session_closed")
+            ),
+            "release_packaging": bool(
+                packaging.get("cli_help_ok")
+                and packaging.get("mcp_entry_help_ok")
+                and packaging.get("mcp_tools_ok")
+                and packaging.get("required_tools_present")
+            ),
+            "clean_install": bool(
+                clean_install.get("install_ok")
+                and clean_install.get("cli_help_ok")
+                and clean_install.get("mcp_entry_help_ok")
+                and clean_install.get("mcp_tools_ok")
+                and clean_install.get("init_ok")
+                and clean_install.get("doctor_json_ok")
+                and clean_install.get("required_tools_present")
+            ),
+            "docs_check": bool(docs.get("ok")),
+            "doctor_no_release_blockers": not bool(doctor_severity.get("release_blocking", True)),
+        }
+        return {
+            "scenario": "rc-evidence",
+            "project_root": str(self.project_root),
+            "ready_without_pytest": all(checks.values()),
+            "checks": checks,
+            "advisory": {
+                "doctor_desktop_workflow": bool(doctor_metrics.get("desktop_workflow_ready")),
+                "doctor_workflow_adoption": bool(doctor_metrics.get("workflow_adoption_ready")),
+            },
+            "pytest_gate": {
+                "command": "pytest -q",
+                "included": False,
+                "reason": "Run separately so rc-evidence remains safe inside test suites and automation.",
+            },
+            "evidence": {
+                "real_use_dogfood": {
+                    "lifecycle_ok": dogfood.get("lifecycle_ok"),
+                    "lookup_hit": dogfood.get("lookup_hit"),
+                    "same_session": dogfood.get("same_session"),
+                    "wrap_status": dogfood.get("wrap_status"),
+                    "observed_files": dogfood.get("observed_files"),
+                    "cache_trust": dogfood.get("effectiveness", {}).get("cache_trust"),
+                },
+                "new_project_onboarding": {
+                    "init_ok": onboarding.get("init_ok"),
+                    "wrap_status": onboarding.get("wrap_status"),
+                    "write_decision": onboarding.get("write_decision"),
+                    "warm_lookup_hit": onboarding.get("warm_lookup_hit"),
+                    "warm_same_session_closed": onboarding.get("warm_same_session_closed"),
+                    "doctor_runtime_ready": onboarding.get("doctor_runtime_ready"),
+                },
+                "release_packaging": {
+                    "cli_help_ok": packaging.get("cli_help_ok"),
+                    "mcp_entry_help_ok": packaging.get("mcp_entry_help_ok"),
+                    "mcp_tools_ok": packaging.get("mcp_tools_ok"),
+                    "required_tools_present": packaging.get("required_tools_present"),
+                    "missing_tools": packaging.get("missing_tools"),
+                    "tool_count": packaging.get("tool_count"),
+                },
+                "clean_install": {
+                    "isolated": clean_install.get("isolated"),
+                    "system_site_packages": clean_install.get("system_site_packages"),
+                    "network_required": clean_install.get("network_required"),
+                    "install_ok": clean_install.get("install_ok"),
+                    "cli_help_ok": clean_install.get("cli_help_ok"),
+                    "mcp_entry_help_ok": clean_install.get("mcp_entry_help_ok"),
+                    "mcp_tools_ok": clean_install.get("mcp_tools_ok"),
+                    "init_ok": clean_install.get("init_ok"),
+                    "doctor_json_ok": clean_install.get("doctor_json_ok"),
+                    "required_tools_present": clean_install.get("required_tools_present"),
+                    "missing_tools": clean_install.get("missing_tools"),
+                    "doctor_release_blocking": clean_install.get("doctor_release_blocking"),
+                },
+                "docs_check": {
+                    "ok": docs.get("ok"),
+                    "errors": docs.get("errors", []),
+                    "warnings": docs.get("warnings", []),
+                },
+                "doctor": {
+                    "runtime_ready": doctor_metrics.get("runtime_ready"),
+                    "desktop_workflow_ready": doctor_metrics.get("desktop_workflow_ready"),
+                    "workflow_adoption_ready": doctor_metrics.get("workflow_adoption_ready"),
+                    "severity": doctor_severity,
+                },
+            },
+            "required_commands": [
+                "python -m explore_cache.cli verify --project . --scenario rc-evidence --format text",
+                "pytest -q",
+            ],
         }
 
     def _run_full_scenario(self) -> dict[str, Any]:
@@ -5267,13 +6245,15 @@ class ExploreCache:
                             "files": hit.files,
                             "symbols": hit.symbols,
                             "tags": hit.tags,
+                            "metadata": dict(hit.metadata or {}),
                             "score": hit.score,
                             "citation_uri": self._leaf_citation_uri(hit.chunk_id, hit.id),
                         }
                     )
                     if len(hits) >= limit:
                         break
-                return hits
+                if hits:
+                    return hits
             except Exception:
                 pass
         index = self._load_index()

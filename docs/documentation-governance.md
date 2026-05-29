@@ -9,6 +9,7 @@ Explore Cache 的文档目标是让人类和 agent 都能快速找到当前可�
 - `docs/index.md`：人类可读的文档目录。
 - `docs/agent-usage.md`：各编码代理如何调用 `explore-workflow`。
 - `docs/architecture.md`：核心设计和边界。
+- `docs/release-checklist.md`：阶段收口和 release candidate 验收。
 - `context7.json`：Context7 风格的文档 manifest。
 
 安装细节放在 `docs/install-*.md`。README 只保留短入口，避免同一命令在多个地方长期漂移。
@@ -19,6 +20,8 @@ Explore Cache 的文档目标是让人类和 agent 都能快速找到当前可�
 - 改动 Codex / MCP 推荐流程时，同步检查 `README.md`、`docs/agent-usage.md`、`docs/install-codex.md` 和 Codex Skill asset。
 - 改动 `explore-workflow` 参数、别名或 response mode 时，同步检查安装文档和测试断言。
 - 改动 sync、conflicts、maintenance 或 doctor 行为时，README 只保留入口，细节进入对应文档。
+- 改动 release gate、verify 场景或阶段收口规则时，同步检查 `docs/release-checklist.md`、`docs/roadmap.md` 和 `docs/PROGRESS.md`。
+- release、Codex/MCP、quality/maintenance、packaging gate 的命令组合只放在 `docs/release-checklist.md`；其他文档只链接它，避免多处漂移。
 
 ## Freshness 检查
 

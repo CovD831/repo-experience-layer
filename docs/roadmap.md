@@ -1,13 +1,25 @@
 # Explore Cache Roadmap
 
-Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Code Context Layer。它把代码结构事实、探索记忆、自动读写和诊断观测统一到 CLI/MCP 层，但不替 agent 做任务决策。
+Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Repo Experience Layer。它把代码结构事实、探索记忆、自动读写和诊断观测统一到 CLI/MCP 层，但不替 agent 做任务决策。
+
+这个方向承认模型上下文、厂商 coding tools 和内置 memory 会持续增强。Explore Cache 不把“普通 memory”当长期护城河，而是专注更难被平台自然内化的仓库经验：本地 freshness、失败尝试、项目坑点、跨 agent 连续性、可审计本地知识资产，以及上下文预算/噪声管理。
 
 ## 最终形态
 
 - **Code Graph Layer**：保存当前代码事实，例如 Python / JS / TS symbols、imports、call references 和影响范围。
-- **Memory Leaf Layer**：保存 agent 探索后的理解，例如 summary、file、module、test、decision 和 pattern leaves。
+- **Experience Leaf Layer**：保存 agent 探索后的理解，例如 summary、file、module、test、decision、orientation、scope_hint、negative_hint、pitfall、invariant 和 test_hint leaves。
 - **Workflow Layer**：通过 `explore-workflow` 自动读、自动写，并用 `read_plan` 告诉 agent 先复用缓存还是读取真实文件。
 - **Observability Layer**：通过 viewer、doctor 和 report 展示 graph freshness、缓存命中、leaf 质量和冲突/重复。
+- **Context Budget Layer**：持续衡量 injected tokens、saved tokens、重复读减少、stale suppression 和 read_plan 定位质量，保证项目价值来自少读、少污染、少重复试错。
+
+## AI-native memory 原则
+
+- 用户无感：系统自动捕获和召回，用户不需要维护知识库。
+- LLM 不被接管：只提供低噪声线索、引用和 freshness，不替模型裁决任务方案。
+- 记忆可过期：所有经验都必须能被文件变更、git 状态和验证建议质疑。
+- 缓存越做越薄：长期目标不是注入更多，而是注入更少、更准、更可验证。
+- 经验优先于内容：优先保存坑点、失败路径、局部边界、测试线索和 negative hints，而不是源码摘要堆叠。
+- 跨工具中立：作为 Codex / Claude Code / Cursor / Copilot 等 agent 的本地经验层，而不是某个单一客户端的 planner。
 
 ## 大更新路线
 
@@ -130,7 +142,144 @@ Phase 3 的目标是把可靠上下文基础设施推进到真实长期使用：
 - [x] lookup/search/report 输出 chunk/leaf 规模 guardrails；graph index 输出 scanned files guardrails。
 - [x] 验收：在大量 chunks/leaves 下仍能给出可解释结果和下一步收窄建议。
 
+## Phase 4：Real-Use Adoption & Release Hardening
+
+Phase 4 的目标是把 Phase 3 的产品化能力放进真实长期使用里验证：不是继续堆单点功能，而是确认 Codex/Claude 每天工作时能自然启动、复用、收尾、诊断，并能从空环境安装到稳定运行。
+
+### Big Update 17：Real Workflow Dogfood
+
+- [x] 增加 `verify --scenario real-use-dogfood`，模拟真实 Desktop 任务的 task_start、read adoption、observe 和 silent wrap_up。
+- [x] 用本仓库连续多轮真实任务记录 dogfood 证据，检查 read_plan 是否减少重复读、wrap_up 是否稳定 auto_end、auto-write 是否只在有价值时写入。
+- [x] 将 dogfood 结果接入 release checklist，形成每次阶段收口前的必跑验收。
+- 验收：`real-use-dogfood` 场景能证明同 thread 生命周期闭环、lookup 命中、读文件采纳被记录，真实任务中无手工维护 thread index。
+
+### Big Update 18：Release Candidate Cleanup
+
+- [x] 统一 PROGRESS、roadmap、README、agent usage 中的阶段编号和命名，旧 MVP/Claude-Mem 阶段保留为历史，不再与当前 Phase 编号冲突。
+- [x] 增加 `docs/release-checklist.md` 作为阶段收口和 release candidate 验收入口。
+- [x] 清理安装、诊断、verify、quality、sync 文档之间的重复和过期描述，release gate 命令组合只保留在 checklist。
+- [x] 验收：`explore-cache docs check --project .`、`real-use-dogfood` 和全量测试通过，维护者能从 README 顺畅跳到细节文档。
+
+### Big Update 19：Operational Playbook
+
+- [x] 补齐日常使用手册：什么时候 lookup/search，什么时候 write/auto_end，什么时候 maintenance、quality apply、invalidate、sync。
+- [x] 明确失败诊断路径：doctor、report、ledger、performance guardrails、Desktop lifecycle。
+- [x] 验收：遇到缓存不命中、来源混淆、wrap_up 漏收、性能告警时，维护者能按 playbook 定位下一步。
+
+### Big Update 20：Packaging & External Adoption
+
+- [x] 从空环境验证 pip/CLI/MCP entry points、Codex install bundle、Claude/Cursor/Cline/Roo/Windsurf/Copilot 配置文档。
+- [x] 增加 release smoke：安装、doctor、verify、docs check、MCP tools/list。
+- [x] 验收：新项目能按文档完成安装、诊断、真实任务 dogfood 和收尾写入。
+
+## Phase 5：AI-native Repo Experience Layer
+
+Phase 5 的目标是把 Explore Cache 从“探索缓存”升级为更抗模型内化的仓库经验层。普通 memory、长上下文和 IDE 索引会继续被平台吸收；本项目聚焦平台不稳定拥有的本地经验、可验证 freshness、失败尝试、上下文预算和跨 agent 连续性。
+
+### Big Update 21：Experience Leaf Schema
+
+- [x] 扩展 semantic leaf kind：orientation、scope_hint、negative_hint、pitfall、invariant、test_hint、failed_attempt。
+- [x] 为每类 leaf 增加适用边界、source evidence、confidence 和 validation hint。
+- [x] 更新 auto-write，让高价值坑点/失败路径优先于泛泛 summary。
+- 验收：真实任务 wrap_up 能生成短、准、有引用的专家笔记，而不是堆叠源码摘要。
+
+### Big Update 22：Context Budget & Noise Scoring
+
+- [x] report 增加 injected token、saved token、reduction ratio、stale suppression 和 noise score。
+- [x] read_plan 对每个建议解释“为什么少读”和“先读/不读哪些文件”。
+- [x] lookup 默认预算化输出，优先给 scope hints、pitfalls、freshness 和 citations。
+- 验收：warm-cache 场景能证明注入 token 显著小于被替代的源码探索 token。
+
+### Big Update 23：Pitfall and Failed Attempt Registry
+
+- [x] 从 session events / summaries 中抽取失败尝试、反例、易错路径和对应测试证据。
+- [x] relation/quality 能提示重复失败路径或冲突坑点。
+- [x] read_plan 对类似任务优先召回 pitfall / failed_attempt leaves。
+- 验收：重复任务中 agent 能看到“这条路以前试过为什么不行”，减少重复试错。
+
+### Big Update 24：Reference Project Learning
+
+- [x] 将 Kage、Aictx Memory、Knowns、codebase-memory-mcp、memd 等方向项目作为 `reference_repos/` 本地资料区，默认不提交。
+- [x] 增加 `docs/reference-projects.md`，记录可借鉴点和明确不做的边界。
+- [x] 支持把参考项目总结为 `source_kind=reference` 的经验，而不混同当前仓库事实。
+- 验收：维护者能从参考项目获得 schema、UI、governance 灵感，但当前 repo lookup 不误把参考源码当工作区事实。
+
+## Phase 6：Release & Trust Hardening
+
+Phase 6 的目标是把项目从“功能已经能用”推进到“外部采纳时可信、可诊断、可重复验证”：每个关键承诺都要有 smoke、docs、release gate 和失败时的下一步。
+
+### Big Update 25：New Project Onboarding Smoke
+
+- [x] 增加 `verify --scenario new-project-onboarding`，在临时新项目中覆盖 init、首轮 task_start/observe/wrap_up 写入、二轮 lookup 复用和 same-thread wrap 收口。
+- [x] 将新项目 onboarding smoke 纳入 release checklist required gate。
+- [x] 更新 agent usage，使维护者知道该场景与 `real-use-dogfood` 的覆盖边界不同。
+- 验收：新项目场景能证明首次安装后的空 repo 可以初始化、记录读文件、写入经验，并在下一轮任务命中缓存。
+
+### Big Update 26：Packaging Entrypoint Smoke
+
+- [x] 增加 `verify --scenario release-packaging`，自动验证 CLI help、MCP entry help 和 MCP tools manifest。
+- [x] 校验 manifest 中存在 `explore-workflow` / `explore_workflow`、lookup、write、report、doctor、ledger 和 quality 等 release 必备工具。
+- [x] 将 packaging smoke 纳入 required gate 和 packaging gate。
+- 验收：release 前能一条命令证明 CLI/MCP 入口可加载，且 MCP manifest 没丢关键工具。
+
+### Big Update 27：RC Evidence Bundle
+
+- [x] 增加 `verify --scenario rc-evidence`，汇总 real-use dogfood、新项目 onboarding、packaging smoke、docs check 和 doctor readiness。
+- [x] 输出 `ready_without_pytest` 与独立 `pytest -q` gate 提示，避免在测试套件中递归运行 pytest。
+- [x] 将 RC evidence 纳入 required gate，作为发版前证据入口。
+- 验收：维护者能先用一条 verify 命令看到 release smoke / docs / doctor 是否 ready，再单独跑全量测试留档。
+
 ## 默认策略
+
+## Phase 7：External Adoption & Stability
+
+Phase 7 的目标是把 RC gate 继续推进到外部采纳稳定性：诊断结果要能明确区分真正阻断、需要尽快处理的 warning，以及不阻断 release 的 advisory。
+
+### Big Update 28：Doctor Severity Model
+
+- [x] 为 Codex doctor diagnostics 增加 `severity=blocking|warning|advisory|ok` 和汇总 `severity.release_blocking`。
+- [x] `format_doctor` 文本输出 Severity 区块，诊断行展示 severity。
+- [x] `rc-evidence` 改用 doctor severity 判断 release blocker，Desktop workflow/adoption 继续作为 advisory 证据展示。
+- 验收：runtime 不可用时 doctor 标记 blocking；当前仓库 release evidence 没有 doctor release blocker，但仍展示本机 adoption advisory。
+
+### Big Update 29：Clean Install Smoke
+
+- [x] 增加 `verify --scenario clean-install`，在临时 venv 中离线 editable install 当前仓库。
+- [x] 验证 console scripts、MCP tools manifest、`init` 和 doctor JSON 输出。
+- [x] 将 clean install smoke 纳入 `rc-evidence` 和 release checklist。
+- 验收：外部采纳前能确认包入口在临时安装环境中可加载；该 smoke 标记 `system_site_packages=true`，完整隔离联网安装仍可作为发布前额外人工验证。
+
+## Phase 8：Release Candidate Polish & Cutover
+
+Phase 8 的目标是把已经通过 gate 的状态变成可复盘的 release candidate 记录：release notes、RC evidence artifact、known issues 和 cutover notes 都有固定入口。
+
+### Big Update 30：Release Notes and Evidence Artifact
+
+- [x] 增加 `docs/release-notes-template.md`，覆盖 summary、validation evidence、doctor severity、compatibility、known issues 和 cutover notes。
+- [x] 增加 `docs/rc-evidence-artifact.md`，定义 RC evidence JSON 结构、最小证据和本地 capture flow。
+- [x] 将两个文档接入 docs index、Context7 manifest、`llms.txt` 和 docs check required refs。
+- 验收：维护者能从 release checklist 直接跳到证据格式和 release notes 模板，agent 入口不会漏掉 RC 文档。
+
+### Big Update 31：Known Issues and Advisory Policy
+
+- [x] 增加 `docs/known-issues-policy.md`，明确 `blocking`、`warning`、`advisory` 和 `ok` 的发布含义。
+- [x] 将 known issues policy 接入 release checklist、RC evidence artifact、release notes template、docs index、Context7 manifest、`llms.txt` 和 docs check required refs。
+- [x] 覆盖 doctor severity、本地 setup warning、Desktop stale session 和 optional integration advisory 的分类例子。
+- 验收：维护者能用同一套 policy 判断 RC 是否可 tag，并把 unresolved warning/advisory 记录到证据和 release notes。
+
+### Big Update 32：RC Evidence Draft
+
+- [x] 增加 `release-evidence/0.1.0-rc.1/rc-evidence.json`，记录 commit、时间、rc-evidence、pytest、docs check、doctor severity 和 known issues。
+- [x] 增加 `release-evidence/0.1.0-rc.1/release-notes.md`，用真实 gate 结果填充 release notes 草稿。
+- [x] 将 doctor warning 按 known issues policy 分类为不阻断 release 的 warning，并保留后续 owner/follow-up。
+- 验收：维护者能直接 review RC evidence 和 release notes，再决定是否 tag / push / cut final。
+
+### Big Update 33：RC Cutover Readiness
+
+- [x] 移除项目级 `explore-workflow` approval override，降低 Codex Desktop no-touch adoption 摩擦。
+- [x] 关闭历史 stale Desktop thread-bound session，使 doctor 的 Desktop lifecycle 恢复 healthy。
+- [x] 更新 RC evidence 和 release notes，将 resolved warnings 与 accepted warning 分开记录。
+- 验收：doctor 只剩不阻断 release 的 global MCP persistence warning；Codex Desktop same-session smoke 通过。
 
 - JS/TS 第一阶段不引入 Tree-sitter、Node 或 TypeScript compiler；解析失败降级为空 graph facts。
 - 图谱与 chunks/leaves 共用 SQLite。
