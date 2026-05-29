@@ -4,7 +4,7 @@
 
 - Version: 0.1.0-rc.1
 - Date: 2026-05-29
-- Commit: 79def060bc2d661e5ebac3ac306ace695490feb0
+- Validated commit: 79def060bc2d661e5ebac3ac306ace695490feb0
 - Type: release candidate
 
 ## Summary
