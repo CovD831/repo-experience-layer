@@ -1,6 +1,7 @@
 {
   "version": "0.1.0-rc.1",
-  "commit": "8edf97303cec84fc94017dfc5b379078531b7d7f",
+  "commit": "79def060bc2d661e5ebac3ac306ace695490feb0",
+  "capture_base_commit": "8edf97303cec84fc94017dfc5b379078531b7d7f",
   "created_at": "2026-05-29T14:00:27Z",
   "project": "/Users/abab/Desktop/explore_cache",
   "rc_evidence": {
