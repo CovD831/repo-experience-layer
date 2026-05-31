@@ -1,6 +1,6 @@
 # 文档治理
 
-Explore Cache 的文档目标是让人类和 agent 都能快速找到当前可信入口。文档本身也是项目上下文资产，需要像代码一样保持 freshness。
+Repository Experience Layer 的文档目标是让人类和 agent 都能快速找到当前可信入口。文档本身也是项目上下文资产，需要像代码一样保持 freshness。
 
 ## Canonical 文档
 
@@ -35,4 +35,4 @@ explore-cache docs check --project . --format text
 
 ## Context7 借鉴边界
 
-`context7.json` 用来声明本项目的文档入口和排除规则，方便 agent 和外部文档索引理解项目结构。它不参与 Explore Cache 的运行时缓存、不改变 MCP 行为，也不把项目变成远程文档服务。
+`context7.json` 用来声明本项目的文档入口和排除规则，方便 agent 和外部文档索引理解项目结构。它不参与 Repository Experience Layer 的运行时缓存、不改变 MCP 行为，也不把项目变成远程文档服务。

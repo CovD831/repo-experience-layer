@@ -1,10 +1,10 @@
-# Explore Cache
+# Repository Experience Layer
 
-Explore Cache 是为 coding agent 设计的本地仓库经验层（repo experience layer）。
+Repository Experience Layer 是为 coding agent 设计的本地仓库经验层（repo experience layer）。
 
 它无感记录 agent 真实探索过的代码关系、局部线索、坑点、失败尝试和验证路径，并在下一次任务开始时按 git freshness 召回低噪声上下文信号。它不是替模型思考的 planner，也不是把上次上下文原样塞回去的 token cache；它只做被动、克制、可验证的探索压缩，帮助模型少读、少重复推理、尽快锁定局部。
 
-长期定位上，Explore Cache 假设模型、长上下文和厂商 coding tools 会持续变强，所以项目不和它们争夺任务决策权。它保留模型和平台不稳定拥有的本地经验：当前工作区的新鲜度、跨 agent 的连续性、项目特定坑点、历史失败路径、可审计的本地知识资产，以及上下文预算/噪声控制。
+长期定位上，Repository Experience Layer 假设模型、长上下文和厂商 coding tools 会持续变强，所以项目不和它们争夺任务决策权。它保留模型和平台不稳定拥有的本地经验：当前工作区的新鲜度、跨 agent 的连续性、项目特定坑点、历史失败路径、可审计的本地知识资产，以及上下文预算/噪声控制。
 
 ## 快速开始
 
@@ -99,7 +99,7 @@ explore-cache search --project . --query "登录重定向" --source-kind referen
 explore-cache timeline --project . --query "登录重定向"
 explore-cache get-chunks --project . --ids chunk-id
 explore-cache graph index --project . --files explore_cache/core.py
-explore-cache graph symbols --project . --query ExploreCache
+explore-cache graph symbols --project . --query RepoExperienceLayer
 explore-cache graph impact --project . --query observe_and_maybe_write
 explore-cache verify --project . --scenario warm-cache --format json
 explore-cache viewer --project . --host 127.0.0.1 --port 37777
@@ -144,7 +144,7 @@ explore-cache sync import --project . --source-dir /path/to/reference/sync --sou
 
 ## 架构概览
 
-Explore Cache 的权威存储是项目下的 `explore-cache/` 文件数据；SQLite FTS5 是可选搜索加速层。每个 chunk 文件可以包含多个 knowledge leaf，SQLite 中的 `chunk_leaves` / `chunk_leaves_fts` 与 chunk 内 anchor 对应；多语言 code graph 也存入同一个 SQLite，用于 symbols/imports/references 查询、read_plan 推荐，以及 auto-write v2 的 leaf evidence enrichment。MCP server 暴露给各类 agent，Claude hooks 和 Codex Desktop lifecycle 负责尽量无感地触发 lookup 与 wrap-up。
+Repository Experience Layer 的权威存储是项目下的 `explore-cache/` 文件数据；SQLite FTS5 是可选搜索加速层。每个 chunk 文件可以包含多个 knowledge leaf，SQLite 中的 `chunk_leaves` / `chunk_leaves_fts` 与 chunk 内 anchor 对应；多语言 code graph 也存入同一个 SQLite，用于 symbols/imports/references 查询、read_plan 推荐，以及 auto-write v2 的 leaf evidence enrichment。MCP server 暴露给各类 agent，Claude hooks 和 Codex Desktop lifecycle 负责尽量无感地触发 lookup 与 wrap-up。
 
 参考项目可拉到本地 `reference_repos/` 下做方向借鉴；该目录是外部资料区，默认不提交，不混同当前仓库事实。
 

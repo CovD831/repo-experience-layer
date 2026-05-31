@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import argparse
 
-from .mcp_server import ExploreCacheMCPServer
+from .mcp_server import RepoExperienceLayerMCPServer
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="explore-cache-mcp")
     parser.add_argument("--project", default=".", help="Project root directory")
     args = parser.parse_args(argv)
-    return ExploreCacheMCPServer(args.project).serve()
+    return RepoExperienceLayerMCPServer(args.project).serve()
 
 
 if __name__ == "__main__":

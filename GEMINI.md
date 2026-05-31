@@ -1,4 +1,4 @@
-# Explore Cache — Agent Instructions
+# Repository Experience Layer — Agent Instructions
 
 This project uses `explore-cache` MCP to passively cache code exploration.
 

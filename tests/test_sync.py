@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from explore_cache.core import ExploreCache
+from explore_cache.core import RepoExperienceLayer
 from explore_cache.sync import SyncManager, chunk_id_for
 
 
@@ -24,7 +24,7 @@ def tmp_project():
 
 @pytest.fixture
 def cache(tmp_project):
-    c = ExploreCache(tmp_project)
+    c = RepoExperienceLayer(tmp_project)
     c.init()
     return c
 
@@ -135,7 +135,7 @@ class TestImport:
 
         with tempfile.TemporaryDirectory() as td:
             project_b = Path(td)
-            cache_b = ExploreCache(str(project_b))
+            cache_b = RepoExperienceLayer(str(project_b))
             cache_b.init()
 
             result = cache_b.sync_import(
@@ -269,7 +269,7 @@ class TestCrossMachineSimulation:
             (project_b / "src" / "auth").mkdir(parents=True)
             (project_b / "src" / "auth" / "login.py").write_text("# login module")
 
-            cache_b = ExploreCache(str(project_b))
+            cache_b = RepoExperienceLayer(str(project_b))
             cache_b.init()
 
             # Copy sync dir from machine A

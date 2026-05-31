@@ -5,9 +5,9 @@ metadata:
   short-description: Use explore-cache MCP as passive code memory
 ---
 
-# Explore Cache Workflow
+# Repository Experience Layer Workflow
 
-Explore Cache is a passive memory layer. It should not decide the task for you; it only helps avoid re-reading code that was already explored.
+Repository Experience Layer is a passive memory layer. It should not decide the task for you; it only helps avoid re-reading code that was already explored.
 
 When project documentation is needed, read `llms.txt` first. Use `docs/agent-usage.md` for client behavior and `docs/architecture.md` for implementation context.
 

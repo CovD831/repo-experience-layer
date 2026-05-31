@@ -161,7 +161,7 @@ def format_docs_check(payload: dict[str, Any], output_format: str = "text") -> s
         return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
     lines = [
-        "Explore Cache docs check",
+        "Repository Experience Layer docs check",
         f"project: {payload['project']}",
         f"status: {'ok' if payload['ok'] else 'failed'}",
         "checks:",

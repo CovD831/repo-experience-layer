@@ -1,6 +1,6 @@
 # Agent 使用指南
 
-Explore Cache 是被动仓库经验层。Agent 应该用它减少重复读代码、重复推理和重复踩坑，但不能把任务决策交给它。
+Repository Experience Layer 是被动仓库经验层。Agent 应该用它减少重复读代码、重复推理和重复踩坑，但不能把任务决策交给它。
 
 ## 共同规则
 

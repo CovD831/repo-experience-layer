@@ -1,6 +1,6 @@
 # Operational Playbook
 
-This playbook is the day-to-day operating guide for Explore Cache. Use it when cache behavior is unclear, a workflow did not close cleanly, reference context looks mixed up, or release hardening needs a repeatable path.
+This playbook is the day-to-day operating guide for Repository Experience Layer. Use it when cache behavior is unclear, a workflow did not close cleanly, reference context looks mixed up, or release hardening needs a repeatable path.
 
 ## Daily Use
 

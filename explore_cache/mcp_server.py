@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .core import ExploreCache
+from .core import RepoExperienceLayer
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +36,10 @@ class JSONRPCError(Exception):
     data: JSONValue | None = None
 
 
-class ExploreCacheMCPServer:
+class RepoExperienceLayerMCPServer:
     def __init__(self, project: str):
         self.project = project
-        self.cache = ExploreCache(project)
+        self.cache = RepoExperienceLayer(project)
         self._initialized = False
         self._cancelled_request_ids: set[Any] = set()
         self._pending_notifications: list[dict[str, Any]] = []
@@ -1019,7 +1019,7 @@ class ExploreCacheMCPServer:
             path = self._optional_str(arguments, "path", "")
             tag = self._optional_str(arguments, "tag", "")
             text = (
-                "Invalidate stale Explore Cache entries.\n\n"
+                "Invalidate stale Repository Experience Layer entries.\n\n"
                 f"Path: {path or '(not provided)'}\n"
                 f"Tag: {tag or '(not provided)'}\n"
                 "1. Inspect status and list matching chunks.\n"

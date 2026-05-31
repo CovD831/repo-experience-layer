@@ -6,7 +6,7 @@ Clone attempts may fail in restricted network environments. If so, keep this doc
 
 ## Why Reference Projects Matter
 
-Explore Cache should not compete with stronger models or vendor coding agents as a planner. The durable direction is a passive repo experience layer: source-backed local memory, freshness, pitfalls, failed attempts, cross-agent continuity, and context budget control.
+Repository Experience Layer should not compete with stronger models or vendor coding agents as a planner. The durable direction is a passive repo experience layer: source-backed local memory, freshness, pitfalls, failed attempts, cross-agent continuity, and context budget control.
 
 Reference projects help sharpen that direction without copying their product shape.
 
@@ -17,7 +17,7 @@ Reference projects help sharpen that direction without copying their product sha
 | Kage | `https://github.com/kage-core/Kage` | Shared repo memory, source-backed memory packets, stale detection, relevant slices instead of whole-repo rereads. | Do not become a full review system or agent orchestrator. |
 | Aictx Memory | `https://github.com/aictx/memory` | Human-editable local wiki, durable decisions, workflows, gotchas, task-focused loading. | Do not require users to manually curate a wiki for normal use. |
 | Knowns | `https://github.com/knowns-dev/knowns` | AI-native project knowledge with tasks, specs, acceptance criteria, and structured context. | Do not become a project management OS. |
-| codebase-memory-mcp | `https://github.com/DeusData/codebase-memory-mcp` | Token-aware codebase graph and MCP retrieval patterns. | Do not reduce Explore Cache to structural indexing only. |
+| codebase-memory-mcp | `https://github.com/DeusData/codebase-memory-mcp` | Token-aware codebase graph and MCP retrieval patterns. | Do not reduce Repository Experience Layer to structural indexing only. |
 | MemOS | `https://github.com/MemTensor/MemOS` | General memory operating system ideas: memory lifecycle, scope, governance, and hybrid recall. | Keep repo-specific freshness and source evidence as the core. |
 
 ## Local Clone Commands

@@ -1,4 +1,4 @@
-# Explore Cache 进度追踪
+# Repository Experience Layer 进度追踪
 
 ## Legacy MVP / Integration Phases
 

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .core import ExploreCache
+from .core import RepoExperienceLayer
 
 
 @dataclass
-class ExploreCacheMCPAdapter:
+class RepoExperienceLayerMCPAdapter:
     project: str
 
     def lookup(
@@ -18,7 +18,7 @@ class ExploreCacheMCPAdapter:
         inject_policy: str = "fresh_warm_only",
         workspace_mode: str = "default",
     ) -> str:
-        return ExploreCache(self.project).lookup(
+        return RepoExperienceLayer(self.project).lookup(
             query,
             max_chunks=max_chunks,
             output_format="json",
@@ -29,10 +29,10 @@ class ExploreCacheMCPAdapter:
         )
 
     def write(self, task: str, files: list[str], tags: list[str] | None = None, summary: str | None = None, no_cache: bool = False) -> dict:
-        return ExploreCache(self.project).write(task, files, tags=tags, summary=summary, no_cache=no_cache)
+        return RepoExperienceLayer(self.project).write(task, files, tags=tags, summary=summary, no_cache=no_cache)
 
     def status(self) -> str:
-        return ExploreCache(self.project).status()
+        return RepoExperienceLayer(self.project).status()
 
     def invalidate(self, **kwargs):
-        return ExploreCache(self.project).invalidate(**kwargs)
+        return RepoExperienceLayer(self.project).invalidate(**kwargs)

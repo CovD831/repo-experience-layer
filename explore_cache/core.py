@@ -114,7 +114,7 @@ GRAPH_QUERY_TOKEN_STOP_WORDS = {
 }
 
 
-class ExploreCache:
+class RepoExperienceLayer:
     SQLITE_AVAILABLE = True  # Set to False if sqlite import fails
     INJECT_POLICIES = {"fresh_only", "fresh_warm_only", "include_stale"}
     WORKSPACE_MODES = {"default", "sensitive"}
@@ -5663,7 +5663,7 @@ class ExploreCache:
                 encoding="utf-8",
             )
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             init_result = cache.init()
             cold_thread = f"new-project-cold-{uuid.uuid4()}"
             cold_start = cache.observe_and_maybe_write(

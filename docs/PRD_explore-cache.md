@@ -1,8 +1,8 @@
-# 探索缓存系统 (Explore Cache) PRD
+# 探索缓存系统 (Repository Experience Layer) PRD
 
 ## 1. 背景与目标
 
-Explore Cache 的定位不是“替模型思考”，而是“做一层稳定的跨会话外部记忆”。底层保持克制，不强行接管模型推理；上层尽量自动、尽量无感，让 agent 可以更快找回之前探索过的上下文，减少重复阅读和重复 grep。
+Repository Experience Layer 的定位不是“替模型思考”，而是“做一层稳定的跨会话外部记忆”。底层保持克制，不强行接管模型推理；上层尽量自动、尽量无感，让 agent 可以更快找回之前探索过的上下文，减少重复阅读和重复 grep。
 
 **目标**：把每次探索的结果分片持久化到本地（像一个可靠的外部记忆层），下次任务启动时先匹配相关缓存，命中则跳过部分探索。用 git 追踪文件变更来判断缓存是否过期，并在合适时机自动沉淀可复用内容。
 
@@ -530,7 +530,7 @@ Agent 在会话结束时显式调用。见第 14.4 节的 CLAUDE.md 注入规范
 在项目 CLAUDE.md 中加入：
 
 ```markdown
-## Explore Cache
+## Repository Experience Layer
 
 会话开始：自动通过 hook 注入相关缓存。
 
@@ -552,7 +552,7 @@ Agent 在会话结束时显式调用。见第 14.4 节的 CLAUDE.md 注入规范
 ### 14.5 status 输出示例
 
 ```
-Explore Cache Status
+Repository Experience Layer Status
 ====================
 Project: /path/to/project
 Git: yes, branch main, HEAD abc1234

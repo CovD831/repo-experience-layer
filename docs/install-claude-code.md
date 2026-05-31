@@ -28,7 +28,7 @@ You should see `explore-cache` with a connected status.
 When Claude Code needs project guidance, start from `llms.txt`, then use `docs/agent-usage.md` for client behavior and `docs/architecture.md` for implementation context.
 
 ## Auto-capture
-Claude Code is the most automatic Explore Cache path. Hooks configured in `.claude/settings.json` scan transcripts at Stop/SessionEnd and write cache chunks when the exploration is useful. No manual action is usually needed.
+Claude Code is the most automatic Repository Experience Layer path. Hooks configured in `.claude/settings.json` scan transcripts at Stop/SessionEnd and write cache chunks when the exploration is useful. No manual action is usually needed.
 
 Manual `write` remains available for high-quality summaries or hook fallback.
 

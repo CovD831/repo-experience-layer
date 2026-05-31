@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .core import ExploreCache
+from .core import RepoExperienceLayer
 from .security import strip_private_blocks
 
 
@@ -178,7 +178,7 @@ def _auto_write_from_transcript(project_dir: Path, transcript_path: Path) -> dic
     signals = _build_transcript_events(project_dir, transcript_path)
     if signals["has_cache_write"]:
         return {"decision": "skipped", "reason": "cache_write_already_present", "evidence": {"read_count": signals["read_count"]}}
-    cache = ExploreCache(str(project_dir))
+    cache = RepoExperienceLayer(str(project_dir))
     payload = cache.ingest_exploration_events(
         task=_auto_write_task(project_dir, signals["files"]),
         events=signals["events"],
@@ -197,7 +197,7 @@ def _reminder_message(evidence: dict[str, Any]) -> str:
     files = evidence.get("read_files") or []
     sample = ", ".join(files[:3]) if files else "multiple files"
     return (
-        "Explore Cache reminder: useful exploration was detected but auto-capture skipped it. "
+        "Repository Experience Layer reminder: useful exploration was detected but auto-capture skipped it. "
         f"Recent files: {sample}. Consider a manual `explore-cache write` if the findings are worth keeping."
     )
 
@@ -304,7 +304,7 @@ def main() -> int:
         # Show pending reminders from previous failed auto-capture
         state = _read_state(project_dir)
         if isinstance(state, dict) and state.get("pending"):
-            sys.stderr.write(state.get("message") or "Explore Cache reminder pending.\n")
+            sys.stderr.write(state.get("message") or "Repository Experience Layer reminder pending.\n")
             if not str(state.get("message") or "").endswith("\n"):
                 sys.stderr.write("\n")
 
@@ -312,7 +312,7 @@ def main() -> int:
         prompt = payload.get("prompt") or payload.get("first_user_message") or ""
         if isinstance(prompt, str) and len(prompt.strip()) >= 3:
             try:
-                cache = ExploreCache(str(project_dir))
+                cache = RepoExperienceLayer(str(project_dir))
                 result_text = cache.lookup(
                     prompt.strip(),
                     max_chunks=2,

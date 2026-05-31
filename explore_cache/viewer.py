@@ -5,11 +5,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .core import ExploreCache
+from .core import RepoExperienceLayer
 from .storage import SessionRecord, load_json
 
 
-def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
+def viewer_payload(cache: RepoExperienceLayer, path: str) -> tuple[str, str, int]:
     parsed = urlparse(path)
     route = parsed.path.rstrip("/") or "/"
     if route == "/":
@@ -52,7 +52,7 @@ def viewer_payload(cache: ExploreCache, path: str) -> tuple[str, str, int]:
 
 
 def serve_viewer(project: str, host: str = "127.0.0.1", port: int = 37777) -> None:
-    cache = ExploreCache(project)
+    cache = RepoExperienceLayer(project)
 
     class ViewerHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - stdlib handler name
@@ -69,13 +69,13 @@ def serve_viewer(project: str, host: str = "127.0.0.1", port: int = 37777) -> No
 
     server = ThreadingHTTPServer((host, port), ViewerHandler)
     try:
-        print(f"Explore Cache viewer: http://{host}:{port}")
+        print(f"Repository Experience Layer viewer: http://{host}:{port}")
         server.serve_forever()
     finally:
         server.server_close()
 
 
-def _chunk_list(cache: ExploreCache) -> list[dict[str, Any]]:
+def _chunk_list(cache: RepoExperienceLayer) -> list[dict[str, Any]]:
     index = cache._load_index()
     return [
         {
@@ -94,7 +94,7 @@ def _chunk_list(cache: ExploreCache) -> list[dict[str, Any]]:
     ]
 
 
-def _session_list(cache: ExploreCache) -> list[dict[str, Any]]:
+def _session_list(cache: RepoExperienceLayer) -> list[dict[str, Any]]:
     sessions: list[dict[str, Any]] = []
     for path in sorted(cache.sessions_dir.glob("*.json")):
         try:
@@ -115,7 +115,7 @@ def _session_list(cache: ExploreCache) -> list[dict[str, Any]]:
     return sessions
 
 
-def _render_home(cache: ExploreCache) -> str:
+def _render_home(cache: RepoExperienceLayer) -> str:
     chunks = _chunk_list(cache)
     sessions = _session_list(cache)
     observability = _observability_payload(cache)
@@ -182,7 +182,7 @@ def _render_home(cache: ExploreCache) -> str:
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Explore Cache Viewer</title>
+  <title>Repository Experience Layer Viewer</title>
   <style>
     body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 2rem; line-height: 1.4; }}
     code {{ background: #f3f4f6; padding: 0.1rem 0.25rem; border-radius: 4px; }}
@@ -191,7 +191,7 @@ def _render_home(cache: ExploreCache) -> str:
   </style>
 </head>
 <body>
-  <h1>Explore Cache Viewer</h1>
+  <h1>Repository Experience Layer Viewer</h1>
   <p>Read-only local cache view.</p>
   <h2>Observability</h2>
   <div class="cards">{card_items}</div>
@@ -237,12 +237,12 @@ def _html(payload: str) -> str:
     return payload
 
 
-def _observability_payload(cache: ExploreCache) -> dict[str, Any]:
+def _observability_payload(cache: RepoExperienceLayer) -> dict[str, Any]:
     observability = _report_section(cache, "observability")
     return observability if isinstance(observability, dict) else {}
 
 
-def _report_section(cache: ExploreCache, section: str) -> dict[str, Any]:
+def _report_section(cache: RepoExperienceLayer, section: str) -> dict[str, Any]:
     report = json.loads(cache.report("json"))
     payload = report.get(section) or {}
     return payload if isinstance(payload, dict) else {}

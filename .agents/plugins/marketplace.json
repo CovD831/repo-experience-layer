@@ -1,7 +1,7 @@
 {
   "name": "explore-cache-local",
   "interface": {
-    "displayName": "Explore Cache Local"
+    "displayName": "Repository Experience Layer Local"
   },
   "plugins": [
     {

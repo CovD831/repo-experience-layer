@@ -6,15 +6,15 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from explore_cache.core import ExploreCache
+from explore_cache.core import RepoExperienceLayer
 from explore_cache.config import codex_heartbeat_template, doctor_codex, fix_codex, format_doctor, generate_config, generate_global_config, install_codex
 from explore_cache.git_utils import uncommitted_changes
 from explore_cache.deepseek import DeepSeekClient
-from explore_cache.mcp_server import ExploreCacheMCPServer
+from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 from explore_cache.storage import ChunkLeafRecord, parse_markdown_frontmatter
 
 
-class ExploreCacheTests(unittest.TestCase):
+class RepoExperienceLayerTests(unittest.TestCase):
     def test_end_to_end_with_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -26,7 +26,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             write_result = cache.write(
                 task="login flow",
@@ -96,7 +96,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             result = cache.write("secret task", [".env"], tags=["secret"], summary="token: abc123")
             self.assertEqual(result["reason"], "all_files_filtered")
@@ -106,7 +106,7 @@ class ExploreCacheTests(unittest.TestCase):
             root = Path(tmp)
             (root / "src").mkdir()
             (root / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             result = cache.write(
                 "app",
@@ -120,7 +120,7 @@ class ExploreCacheTests(unittest.TestCase):
     def test_report_handles_missing_chunk_and_empty_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             report = json.loads(cache.report("json"))
             self.assertEqual(report["chunks"], 0)
@@ -149,7 +149,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("observability auto write")
             result = cache.end_session(
                 session.session_id,
@@ -191,7 +191,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.write(
                 "service cache",
                 ["src/service.py"],
@@ -241,7 +241,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_quality_plan_empty_cache_has_no_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cache = ExploreCache(tmp)
+            cache = RepoExperienceLayer(tmp)
             cache.init()
             plan = json.loads(cache.quality_plan(output_format="json"))
             self.assertTrue(plan["dry_run"])
@@ -260,7 +260,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             first = cache.write(
                 "first related chunk",
                 ["src/a.py", "src/b.py"],
@@ -357,7 +357,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.write(
                 "first related chunk",
                 ["src/a.py", "src/b.py"],
@@ -385,7 +385,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_quality_apply_skips_manual_review_only_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cache = ExploreCache(tmp)
+            cache = RepoExperienceLayer(tmp)
             cache.init()
             action = {
                 "id": "qa-duplicate-test",
@@ -398,7 +398,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_quality_apply_previews_session_cleanup_without_mutation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cache = ExploreCache(tmp)
+            cache = RepoExperienceLayer(tmp)
             cache.init()
             session = cache.start_session("stale session cleanup preview")
             session.updated_at = "2026-01-01T00:00:00Z"
@@ -428,7 +428,7 @@ class ExploreCacheTests(unittest.TestCase):
             root = Path(tmp)
             (root / "src").mkdir()
             (root / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             result = cache.write("app", ["src/app.py"], summary="App code lives in src/app.py")
             Path(result["path"]).unlink()
@@ -456,7 +456,7 @@ class ExploreCacheTests(unittest.TestCase):
     def test_maintenance_can_prune_old_ended_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             ended = cache.start_session("old ended")
             cache.end_session(ended.session_id, no_cache=True)
@@ -513,7 +513,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("inspect module", agent_role="main")
             cache.record_session_event(session.session_id, "read", {"path": "src/mod.py"})
             result = cache.end_session(session.session_id, files=["src/mod.py"], summary="Module contains hello")
@@ -538,7 +538,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature is in src/feature.py")
             low = json.loads(cache.lookup("feature", output_format="json", detail_level=1))
@@ -560,7 +560,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("tree", ["src/tree.py"], tags=["tree"], summary="Tree flow in src/tree.py")
             payload = json.loads(cache.lookup("tree", output_format="json", detail_level=2))
@@ -581,7 +581,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             first = cache.write("auth flow", ["src/auth.py"], tags=["auth"], summary="Auth flow lives in src/auth.py")
             cache.write("session flow", ["src/session.py"], tags=["session"], summary="Session flow lives in src/session.py")
@@ -620,7 +620,7 @@ class ExploreCacheTests(unittest.TestCase):
             root = Path(tmp)
             (root / "src").mkdir()
             (root / "src" / "guard.py").write_text("def guard():\n    return True\n", encoding="utf-8")
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.PERFORMANCE_LARGE_CHUNK_THRESHOLD = 1
             cache.PERFORMANCE_LARGE_LEAF_THRESHOLD = 1
@@ -659,7 +659,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("branch", ["src/branch.py"], tags=["branch"], summary="Branch detail in src/branch.py")
             path.write_text("value = 2\n", encoding="utf-8")
@@ -679,7 +679,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature lives in src/feature.py")
             target.write_text("def feature():\n    return 'changed'\n", encoding="utf-8")
@@ -703,7 +703,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("feature", ["src/feature.py"], tags=["feature"], summary="Feature lives in src/feature.py")
             target.write_text("def feature():\n    return 'changed'\n", encoding="utf-8")
@@ -725,7 +725,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("auth flow", ["src/auth.py"], tags=["auth", "login"], summary="Auth login flow lives in src/auth.py")
             cache.write("misc note", ["src/misc.py"], tags=["misc"], summary="Misc implementation note for background tasks")
@@ -746,7 +746,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             first = cache.write("feature v1", ["src/feature.py"], tags=["feature"], summary="Feature implementation overview in src/feature.py")
             second = cache.write("feature v2", ["src/feature.py", "src/feature.py"], tags=["feature"], summary="Feature implementation overview in src/feature.py with extra detail")
@@ -769,7 +769,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("memo", ["src/memo.py"], tags=["memo"], summary="Memo behavior lives in src/memo.py")
             original_read = cache._read_chunk_body
@@ -807,7 +807,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("flow", source="mcp")
             result = cache.observe_and_maybe_write(
                 session_id=session.session_id,
@@ -832,7 +832,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("large feature", ["src/large.py"], tags=["large"], summary="Large feature lives in src/large.py")
             session = cache.start_session("lookup savings", source="mcp")
@@ -855,7 +855,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("event tracking", source="mcp")
             cache.record_session_event(session.session_id, "read_file", {"path": "src/event.py"})
             cache.record_session_event(session.session_id, "note", {"message": "inspect `src/event.py` next"})
@@ -876,7 +876,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
             path.write_text("value = 2\n", encoding="utf-8")
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("dirty summary", source="mcp")
             result = cache.observe_and_maybe_write(
                 session_id=session.session_id,
@@ -922,7 +922,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.write(
                 "private summary",
                 ["src/public.py"],
@@ -957,7 +957,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
             path.write_text("value = 2\n", encoding="utf-8")
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("dirty no summary", source="mcp")
             result = cache.observe_and_maybe_write(
                 session_id=session.session_id,
@@ -984,7 +984,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
             (root / "src" / "a.py").write_text("value = 2\n", encoding="utf-8")
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("dirty high signal no summary", source="mcp")
             result = cache.observe_and_maybe_write(
                 session_id=session.session_id,
@@ -1014,7 +1014,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
             (root / "src" / "a.py").write_text("value = 2\n", encoding="utf-8")
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("dirty low quality summary", source="mcp")
             result = cache.observe_and_maybe_write(
                 session_id=session.session_id,
@@ -1041,7 +1041,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.write("suggest", ["src/suggest.py"], tags=["suggest"], summary="Suggestive cache entry")
             lookup = json.loads(cache.lookup("suggest", output_format="json"))
@@ -1168,9 +1168,9 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             init = server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             self.assertEqual(init["result"]["protocolVersion"], "2024-11-05")
             listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
@@ -1223,9 +1223,9 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             start = server._handle(
                 {
@@ -1275,7 +1275,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(wrap_payload["response_mode"], "silent")
             self.assertEqual(wrap_payload["session_id"], start_payload["session_id"])
 
-            report = json.loads(ExploreCache(str(root)).report("json"))
+            report = json.loads(RepoExperienceLayer(str(root)).report("json"))
             session_health = report["observability"]["session_health"]
             self.assertEqual(session_health["task_start_events"], 1)
             self.assertEqual(session_health["wrap_up_events"], 1)
@@ -1307,15 +1307,15 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             write_result = cache.write("cache", ["src/cache.py"], tags=["cache"], summary="Cache logic is here")
             session = cache.start_session("inspect cache", source="mcp")
             cache.record_session_event(session.session_id, "read_file", {"path": "src/cache.py"})
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
 
             resources = server._handle({"jsonrpc": "2.0", "method": "resources/list", "id": 1})
@@ -1365,7 +1365,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             chunk = cache.write("viewer", ["src/viewer.py"], tags=["viewer"], summary="Viewer test chunk")
             session = cache.start_session("viewer session")
@@ -1423,7 +1423,7 @@ class ExploreCacheTests(unittest.TestCase):
             html, html_type, html_status = viewer_payload(cache, "/")
             self.assertEqual(html_status, 200)
             self.assertEqual(html_type, "text/html; charset=utf-8")
-            self.assertIn("Explore Cache Viewer", html)
+            self.assertIn("Repository Experience Layer Viewer", html)
             self.assertIn("Observability", html)
             self.assertIn("Source Roots", html)
             self.assertIn("/api/sync", html)
@@ -1448,10 +1448,10 @@ class ExploreCacheTests(unittest.TestCase):
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 37778)
 
-        graph_args = build_parser().parse_args(["graph", "symbols", "--project", ".", "--query", "ExploreCache"])
+        graph_args = build_parser().parse_args(["graph", "symbols", "--project", ".", "--query", "RepoExperienceLayer"])
         self.assertEqual(graph_args.command, "graph")
         self.assertEqual(graph_args.action, "symbols")
-        self.assertEqual(graph_args.query, "ExploreCache")
+        self.assertEqual(graph_args.query, "RepoExperienceLayer")
 
         ledger_args = build_parser().parse_args(["ledger", "--project", ".", "--limit", "5", "--format", "text"])
         self.assertEqual(ledger_args.command, "ledger")
@@ -1469,7 +1469,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             start = cache.observe_and_maybe_write(
                 task="flow task",
                 lookup_query="flow",
@@ -1515,7 +1515,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             start = cache.observe_and_maybe_write(
                 task="flow task",
                 lookup_query="flow",
@@ -1545,7 +1545,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.observe_and_maybe_write(
                 task="legacy flow",
                 lookup_query="legacy",
@@ -1564,7 +1564,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
             tool_names = {tool["name"] for tool in listed["result"]["tools"]}
@@ -1700,7 +1700,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             start = cache.observe_and_maybe_write(
                 task="light flow",
                 lookup_query="light",
@@ -1750,7 +1750,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.write(
                 task="planner read flow",
                 files=["src/planner.py"],
@@ -1786,7 +1786,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("semantic auto write")
             cache.record_session_event(session.session_id, "read_file", {"path": "src/reader.py"})
             cache.record_session_event(session.session_id, "command", {"command": "python -m pytest tests/test_reader.py -q"})
@@ -1821,7 +1821,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("experience auto write")
             cache.record_session_event(session.session_id, "command", {"command": "python -m pytest tests/test_parser.py -q"})
             result = cache.end_session(
@@ -1890,7 +1890,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("graph aware auto write")
             result = cache.end_session(
                 session.session_id,
@@ -1931,7 +1931,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("graph parse fallback")
             result = cache.end_session(
                 session.session_id,
@@ -1968,7 +1968,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("js ts graph aware auto write")
             result = cache.end_session(
                 session.session_id,
@@ -2000,7 +2000,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             first_session = cache.start_session("first graph write")
             first = cache.end_session(
                 first_session.session_id,
@@ -2020,7 +2020,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_leaf_quality_filter_skips_low_quality_and_duplicates(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cache = ExploreCache(tmp)
+            cache = RepoExperienceLayer(tmp)
             leaf = ChunkLeafRecord(
                 id="leaf-1",
                 chunk_id="chunk-1",
@@ -2057,7 +2057,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_read_plan_helpers_preserve_order_and_limit_expand_next(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cache = ExploreCache(tmp)
+            cache = RepoExperienceLayer(tmp)
             self.assertEqual(cache._ordered_limited_files(["src/b.py", "src/a.py", "src/b.py"], limit=2), ["src/b.py", "src/a.py"])
             compact = cache._compact_expand_next(
                 [
@@ -2081,7 +2081,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             start = cache.observe_and_maybe_write(
                 task="silent flow",
                 thread_id="thread-silent",
@@ -2114,7 +2114,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.observe_and_maybe_write(
                 task="silent write",
                 events=[{"type": "read_file", "payload": {"path": "src/silent.py"}}],
@@ -2137,7 +2137,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.observe_and_maybe_write(
                 task="background heartbeat",
                 thread_id="thread-attention",
@@ -2158,7 +2158,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.observe_and_maybe_write(
                 task="attention write",
                 events=[{"type": "read_file", "payload": {"path": "src/attention.py"}}],
@@ -2200,9 +2200,9 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             result = server._handle(
                 {
@@ -2240,10 +2240,10 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             session = cache.start_session("wrap session", source="mcp")
             cache.record_session_event(session.session_id, "read_file", {"path": "src/wrap.py"})
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             result = server._handle(
                 {
@@ -2272,7 +2272,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             start = server._handle(
                 {
@@ -2318,9 +2318,9 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 0})
             server._handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9}})
             cancelled = server._handle_line(
@@ -2385,7 +2385,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_context7_manifest_references_existing_docs(self):
         manifest = json.loads(Path("context7.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["project"], "Explore Cache")
+        self.assertEqual(manifest["project"], "Repository Experience Layer")
         self.assertIn("README.md", manifest["include"])
         self.assertIn("docs/**/*.md", manifest["include"])
         self.assertIn("llms.txt", manifest["include"])
@@ -2421,7 +2421,7 @@ class ExploreCacheTests(unittest.TestCase):
             text=True,
             cwd=repo_root,
         )
-        self.assertIn("Explore Cache docs check", text_result.stdout)
+        self.assertIn("Repository Experience Layer docs check", text_result.stdout)
         self.assertIn("status: ok", text_result.stdout)
 
         json_result = subprocess.run(
@@ -2571,7 +2571,7 @@ class ExploreCacheTests(unittest.TestCase):
             with patch("pathlib.Path.home", return_value=home):
                 lines = fix_codex(str(project), marketplace=True, heartbeat_template=True)
             self.assertTrue((project / ".agents" / "plugins" / "marketplace.json").exists())
-            self.assertTrue((project / ".codex" / "explore-cache-heartbeat.md").exists())
+            self.assertTrue((project / ".codex" / "repo-experience-layer-heartbeat.md").exists())
             self.assertFalse((home / ".codex" / "config.toml").exists())
             self.assertTrue(any("global MCP config is not modified" in line for line in lines))
 
@@ -2601,12 +2601,12 @@ class ExploreCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_project:
             text_output = codex_heartbeat_template(tmp_project, "text")
             json_output = json.loads(codex_heartbeat_template(tmp_project, "json"))
-            self.assertIn("Explore Cache Codex Heartbeat Template", text_output)
+            self.assertIn("Repository Experience Layer Codex Heartbeat Template", text_output)
             self.assertIn("wrap_up", text_output)
             self.assertIn("auto_end=true", text_output)
             self.assertIn("response_mode=silent", text_output)
             self.assertIn("thread", text_output)
-            self.assertEqual(json_output["name"], "Explore Cache silent wrap-up")
+            self.assertEqual(json_output["name"], "Repository Experience Layer silent wrap-up")
             self.assertIn("wrap_up", json_output["prompt"])
             self.assertIn("auto_end=true", json_output["prompt"])
             self.assertIn("lookup_mode=auto", json_output["prompt"])
@@ -2616,7 +2616,7 @@ class ExploreCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_project:
             project = Path(tmp_project)
             output = install_codex(str(project), heartbeat_template=True)
-            heartbeat_path = project / ".codex" / "explore-cache-heartbeat.md"
+            heartbeat_path = project / ".codex" / "repo-experience-layer-heartbeat.md"
             self.assertTrue(heartbeat_path.exists())
             heartbeat_text = heartbeat_path.read_text(encoding="utf-8")
             self.assertIn("wrap_up", heartbeat_text)
@@ -3023,7 +3023,7 @@ class ExploreCacheTests(unittest.TestCase):
             self.assertEqual(result["metadata"]["capture_mode"], "transcript")
             self.assertEqual(result["quality_rank"], "hook-derived")
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             payload = json.loads(cache.lookup("transcript exploration", output_format="json", inject_policy="include_stale"))
             self.assertEqual(len(payload["results"]), 1)
             self.assertEqual(payload["results"][0]["files"], ["src/a.py", "src/b.py", "src/c.py"])
@@ -3079,7 +3079,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             events = [
                 {"type": "shell", "payload": {"command": "sed -n '1,20p' src/alpha.py"}},
                 {"type": "apply_patch", "payload": {"patch": "*** Update File: src/beta.py\n"}},
@@ -3134,7 +3134,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.ingest_exploration_events(
                 task="inspect runtime layout",
                 events=[
@@ -3170,7 +3170,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             result = cache.debug_auto_capture(
                 events=[
                     {"type": "task_start", "payload": {"task": "debug"}},
@@ -3195,7 +3195,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             high = cache.write("winner", ["src/winner.py"], summary="High quality summary", tags=["winner"])
             low = cache.write("winner low", ["src/winner.py"], summary="Low summary", tags=["winner"])
             index = cache._load_index()
@@ -3268,9 +3268,9 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
 
-            from explore_cache.mcp_server import ExploreCacheMCPServer
+            from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
-            server = ExploreCacheMCPServer(str(root))
+            server = RepoExperienceLayerMCPServer(str(root))
             parse_error = server._handle_line("{")
             self.assertEqual(parse_error["error"]["code"], -32700)
             invalid = server._handle_line(json.dumps({"jsonrpc": "2.0", "method": "tools/list", "id": 1}))
@@ -3312,7 +3312,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             payload = json.loads(cache.verify_effect("full", output_format="json"))
             self.assertIn("baseline", payload)
@@ -3333,7 +3333,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             cache.init()
             cache.graph_index(files=["src/bench.py"])
             cache.write(
@@ -3383,7 +3383,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_verify_effect_clean_install_smoke(self):
         repo_root = Path(__file__).resolve().parent.parent
-        cache = ExploreCache(str(repo_root))
+        cache = RepoExperienceLayer(str(repo_root))
         payload = json.loads(cache.verify_effect("clean-install", output_format="json"))
         result = payload["scenario_result"]
         self.assertEqual(result["scenario"], "clean-install")
@@ -3399,7 +3399,7 @@ class ExploreCacheTests(unittest.TestCase):
 
     def test_verify_effect_rc_evidence_bundle(self):
         repo_root = Path(__file__).resolve().parent.parent
-        cache = ExploreCache(str(repo_root))
+        cache = RepoExperienceLayer(str(repo_root))
         cache.init()
         payload = json.loads(cache.verify_effect("rc-evidence", output_format="json"))
         result = payload["scenario_result"]
@@ -3426,7 +3426,7 @@ class ExploreCacheTests(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
 
-            cache = ExploreCache(str(root))
+            cache = RepoExperienceLayer(str(root))
             parent = cache.start_session("parent", agent_role="main")
             child = cache.start_session("child", agent_role="subagent", parent_session_id=parent.session_id, source="auto")
             result = cache.end_session(child.session_id, files=["src/sub.py"], summary="Child explored sub.py")

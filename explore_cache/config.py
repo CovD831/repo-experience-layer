@@ -328,7 +328,7 @@ def generate_codex_marketplace(project_dir: str = ".") -> list[str]:
 
     payload: dict[str, Any] = {
         "name": "explore-cache-local",
-        "interface": {"displayName": "Explore Cache Local"},
+        "interface": {"displayName": "Repository Experience Layer Local"},
         "plugins": [],
     }
     if marketplace_path.exists():
@@ -339,7 +339,7 @@ def generate_codex_marketplace(project_dir: str = ".") -> list[str]:
         except (OSError, json.JSONDecodeError):
             pass
     payload.setdefault("name", "explore-cache-local")
-    payload.setdefault("interface", {"displayName": "Explore Cache Local"})
+    payload.setdefault("interface", {"displayName": "Repository Experience Layer Local"})
     if not isinstance(payload.get("plugins"), list):
         payload["plugins"] = []
 
@@ -365,7 +365,7 @@ def codex_heartbeat_template(project_dir: str = ".", output_format: str = "text"
     """Return a Codex Desktop heartbeat template without creating an automation."""
     project_path = Path(project_dir).resolve()
     payload = {
-        "name": "Explore Cache silent wrap-up",
+        "name": "Repository Experience Layer silent wrap-up",
         "frequency": "Every 30 minutes while the thread is active",
         "project": str(project_path),
         "prompt": (
@@ -381,7 +381,7 @@ def codex_heartbeat_template(project_dir: str = ".", output_format: str = "text"
         return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     return "\n".join(
         [
-            "# Explore Cache Codex Heartbeat Template",
+            "# Repository Experience Layer Codex Heartbeat Template",
             "",
             f"Name: {payload['name']}",
             f"Frequency: {payload['frequency']}",
@@ -396,11 +396,11 @@ def codex_heartbeat_template(project_dir: str = ".", output_format: str = "text"
 
 def generate_codex_heartbeat_template(project_dir: str = ".") -> list[str]:
     project_path = Path(project_dir).resolve()
-    heartbeat_path = project_path / ".codex" / "explore-cache-heartbeat.md"
+    heartbeat_path = project_path / ".codex" / "repo-experience-layer-heartbeat.md"
     heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
     heartbeat_path.write_text(codex_heartbeat_template(project_dir, "text"), encoding="utf-8")
     return [
-        "✅ Generated `.codex/explore-cache-heartbeat.md`",
+        "✅ Generated `.codex/repo-experience-layer-heartbeat.md`",
         "✅ Heartbeat template only; no Codex app automation was created",
     ]
 
@@ -1262,7 +1262,7 @@ def doctor_codex(project_dir: str = ".") -> dict[str, Any]:
     skill_path = project_path / ".codex" / "skills" / "explore-cache" / "SKILL.md"
     plugin_manifest = project_path / "plugins" / "explore-cache" / ".codex-plugin" / "plugin.json"
     marketplace_path = project_path / ".agents" / "plugins" / "marketplace.json"
-    heartbeat_path = project_path / ".codex" / "explore-cache-heartbeat.md"
+    heartbeat_path = project_path / ".codex" / "repo-experience-layer-heartbeat.md"
 
     cache_dir = project_path / "explore-cache"
     sessions_dir = cache_dir / "sessions"
@@ -1450,7 +1450,7 @@ def install_codex(
     heartbeat_template: bool = False,
 ) -> str:
     """Install recommended Codex integration and return a human-readable report."""
-    sections: list[str] = ["Explore Cache Codex install"]
+    sections: list[str] = ["Repository Experience Layer Codex install"]
     if global_mode:
         sections.extend(["", "Global MCP config:"])
         sections.extend(generate_global_config("codex"))
@@ -1476,7 +1476,7 @@ def install_codex(
     if heartbeat_template:
         sections.extend(generate_codex_heartbeat_template(project_dir))
     else:
-        sections.append("- skipped; pass --heartbeat-template to write .codex/explore-cache-heartbeat.md")
+        sections.append("- skipped; pass --heartbeat-template to write .codex/repo-experience-layer-heartbeat.md")
 
     sections.extend(["", "Doctor Summary:"])
     sections.append(format_doctor(doctor_codex(project_dir), "text").rstrip())
@@ -1488,7 +1488,7 @@ def format_doctor(payload: dict[str, Any], output_format: str = "text") -> str:
         return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     metrics = payload.get("metrics", {})
     lines = [
-        f"Explore Cache doctor ({payload['agent']})",
+        f"Repository Experience Layer doctor ({payload['agent']})",
         f"Project: {payload['project']}",
         f"Integration score: {metrics.get('integration_score', 0)}/100",
         "",

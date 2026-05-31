@@ -1,6 +1,6 @@
 # Release Checklist
 
-This checklist is the Phase 4 release gate for Explore Cache. It proves the passive cache still works as a real workflow layer, not just as isolated commands.
+This checklist is the Phase 4 release gate for Repository Experience Layer. It proves the passive cache still works as a real workflow layer, not just as isolated commands.
 
 Run it before closing a Big Update, before tagging a release candidate, and after changes to workflow, MCP, docs, install, sync, quality, or performance behavior.
 

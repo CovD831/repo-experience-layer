@@ -1,6 +1,6 @@
-# Explore Cache
+# Repository Experience Layer
 
-Explore Cache is a local passive repo experience layer for coding agents. It compresses prior repository exploration into source-backed, freshness-aware, low-noise context signals so agents can read less, avoid repeated reasoning, reuse pitfalls and validation hints, and stay in control of task decisions.
+Repository Experience Layer is a local passive repo experience layer for coding agents. It compresses prior repository exploration into source-backed, freshness-aware, low-noise context signals so agents can read less, avoid repeated reasoning, reuse pitfalls and validation hints, and stay in control of task decisions.
 
 ## Read first
 
@@ -44,6 +44,6 @@ Release, Codex/MCP, quality, maintenance, and packaging gates live in ./docs/rel
 
 - Prefer `explore-workflow` before reading project code.
 - Near task wrap-up, call `explore-workflow` with `auto_end: true` when useful reusable understanding was formed.
-- Treat Explore Cache as passive memory. It should not make task decisions for the agent.
+- Treat Repository Experience Layer as passive memory. It should not make task decisions for the agent.
 - Prefer small, evidence-backed hints over large source replay. The project value comes from exploration compression, freshness, pitfall reuse, and context budget control.
 - Do not cache secrets, credentials, private keys, `.env` content, `<private>...</private>` blocks, generated artifacts, or vendor files.

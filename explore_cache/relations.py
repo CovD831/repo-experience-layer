@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .core import ExploreCache
+    from .core import RepoExperienceLayer
 
 from .storage import atomic_write_json, load_json, iso_now
 
@@ -279,7 +279,7 @@ class RelationStore:
 
     def scan_candidates(
         self,
-        cache: ExploreCache,
+        cache: RepoExperienceLayer,
         max_insert: int = 50,
         apply: bool = False,
     ) -> list[dict[str, Any]]:

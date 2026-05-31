@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from explore_cache.core import ExploreCache
+from explore_cache.core import RepoExperienceLayer
 from explore_cache.code_graph import (
     discover_graph_files,
     discover_python_files,
@@ -9,7 +9,7 @@ from explore_cache.code_graph import (
     should_index_graph_path,
     should_index_python_path,
 )
-from explore_cache.mcp_server import ExploreCacheMCPServer
+from explore_cache.mcp_server import RepoExperienceLayerMCPServer
 
 
 def test_should_index_python_path_filters_generated_and_sensitive():
@@ -178,7 +178,7 @@ def test_explore_cache_graph_index_symbols_and_impact(tmp_path: Path):
         "def run():\n    return helper()\n",
         encoding="utf-8",
     )
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     index_payload = cache.graph_index(files=["src/app.py"])
     assert '"files_indexed": 1' in index_payload
     symbols_payload = cache.graph_symbols("run")
@@ -194,7 +194,7 @@ def test_explore_cache_graph_index_discovers_python_and_js_ts(tmp_path: Path):
         "export const Component = () => renderView();\n",
         encoding="utf-8",
     )
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     index_payload = cache.graph_index()
     assert '"files_indexed": 2' in index_payload
     symbols_payload = cache.graph_symbols("Component", language="typescript")
@@ -206,7 +206,7 @@ def test_graph_index_normalizes_project_absolute_paths(tmp_path: Path):
     (tmp_path / "src").mkdir()
     target = tmp_path / "src" / "Component.tsx"
     target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index(files=[str(target)])
     payload = cache.graph_symbols("Component")
     assert "explore-cache://graph/src/Component.tsx#L1" in payload
@@ -217,7 +217,7 @@ def test_graph_symbol_output_normalizes_existing_absolute_rows(tmp_path: Path):
     (tmp_path / "src").mkdir()
     target = tmp_path / "src" / "Component.tsx"
     target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     facts = index_graph_file(tmp_path, "src/Component.tsx")
     cache.init()
     cache.sqlite.replace_graph_file(
@@ -240,7 +240,7 @@ def test_graph_symbol_search_prioritizes_symbol_matches_over_file_matches(tmp_pa
         "export const App = () => renderView();\n",
         encoding="utf-8",
     )
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index()
     results = cache.graph_symbols("App", language="typescript")
     assert results.index('"name": "App"') < results.index('"name": "ProfileCard"')
@@ -267,7 +267,7 @@ def test_read_plan_graph_recommendations_filter_path_token_noise(tmp_path: Path)
         "}\n",
         encoding="utf-8",
     )
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index()
     result = cache.observe_and_maybe_write(
         task="update ProfilePanel component",
@@ -289,7 +289,7 @@ def test_read_plan_uses_graph_when_leaf_cache_is_weak(tmp_path: Path):
         "def helper():\n    return True\n",
         encoding="utf-8",
     )
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index(files=["src/planner.py"])
     result = cache.observe_and_maybe_write(
         task="update plan_context behavior",
@@ -311,7 +311,7 @@ def test_read_plan_lazy_refreshes_only_stale_candidate_files(tmp_path: Path):
     (tmp_path / "src").mkdir()
     target = tmp_path / "src" / "planner.py"
     target.write_text("def old_name():\n    return True\n", encoding="utf-8")
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index(files=["src/planner.py"])
     before_runs = cache.sqlite.conn.execute("SELECT COUNT(*) FROM code_graph_runs").fetchone()[0]
 
@@ -345,7 +345,7 @@ def test_read_plan_uses_js_ts_graph_candidate_without_full_scan(tmp_path: Path):
     target = tmp_path / "src" / "Component.tsx"
     target.write_text("export const Component = () => renderView();\n", encoding="utf-8")
     (tmp_path / "src" / "legacy.js").write_text("export function legacyRun() {}\n", encoding="utf-8")
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     cache.graph_index(files=["src/legacy.js"])
     result = cache.observe_and_maybe_write(
         task="inspect Component",
@@ -365,7 +365,7 @@ def test_read_plan_uses_js_ts_graph_candidate_without_full_scan(tmp_path: Path):
 def test_read_plan_does_not_full_scan_when_no_candidate_file(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "planner.py").write_text("def hidden():\n    return True\n", encoding="utf-8")
-    cache = ExploreCache(str(tmp_path))
+    cache = RepoExperienceLayer(str(tmp_path))
     result = cache.observe_and_maybe_write(
         task="unknown symbol",
         lookup_query="hidden",
@@ -381,7 +381,7 @@ def test_read_plan_does_not_full_scan_when_no_candidate_file(tmp_path: Path):
 def test_mcp_graph_tools_are_listed_and_callable(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
-    server = ExploreCacheMCPServer(str(tmp_path))
+    server = RepoExperienceLayerMCPServer(str(tmp_path))
     server._handle({"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {}})
     listed = server._handle({"jsonrpc": "2.0", "method": "tools/list", "id": 2})
     names = {tool["name"] for tool in listed["result"]["tools"]}

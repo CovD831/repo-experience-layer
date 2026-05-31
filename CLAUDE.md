@@ -1,4 +1,4 @@
-# Explore Cache
+# Repository Experience Layer
 
 被动缓存代码探索结果，避免跨会话重复读代码。
 

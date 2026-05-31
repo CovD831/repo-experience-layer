@@ -1,4 +1,4 @@
-# Explore Cache 0.1.0-rc.1 Release Notes
+# Repository Experience Layer 0.1.0-rc.1 Release Notes
 
 ## Release
 

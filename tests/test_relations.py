@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from explore_cache.core import ExploreCache
+from explore_cache.core import RepoExperienceLayer
 from explore_cache.relations import (
     RELATION_CONFLICTS,
     RELATION_DUPLICATE,
@@ -33,7 +33,7 @@ def tmp_project():
 
 @pytest.fixture
 def cache(tmp_project):
-    c = ExploreCache(tmp_project)
+    c = RepoExperienceLayer(tmp_project)
     c.init()
     return c
 

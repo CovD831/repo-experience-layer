@@ -1,4 +1,4 @@
-# Explore Cache
+# Repository Experience Layer
 
 This project uses `explore-cache` MCP to passively cache code exploration.
 

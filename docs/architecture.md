@@ -1,8 +1,8 @@
-# Explore Cache 架构
+# Repository Experience Layer 架构
 
-Explore Cache 的核心定位是“本地、被动、可验证的仓库经验层”。它保存 agent 已经读过并理解过的代码关系、局部线索、坑点、失败尝试和验证路径，下次任务开始时先召回低噪声上下文信号，减少重复探索和上下文污染。
+Repository Experience Layer 的核心定位是“本地、被动、可验证的仓库经验层”。它保存 agent 已经读过并理解过的代码关系、局部线索、坑点、失败尝试和验证路径，下次任务开始时先召回低噪声上下文信号，减少重复探索和上下文污染。
 
-它刻意不做上层 planner，不替模型决定怎么改代码。随着模型上下文、厂商 IDE 索引和内置 memory 继续增强，Explore Cache 的长期价值不在“记住更多内容”，而在保存模型/平台不稳定拥有的本地经验：工作区 freshness、跨 agent 连续性、项目特定坑点、历史失败路径、可审计本地知识资产，以及上下文预算/噪声控制。
+它刻意不做上层 planner，不替模型决定怎么改代码。随着模型上下文、厂商 IDE 索引和内置 memory 继续增强，Repository Experience Layer 的长期价值不在“记住更多内容”，而在保存模型/平台不稳定拥有的本地经验：工作区 freshness、跨 agent 连续性、项目特定坑点、历史失败路径、可审计本地知识资产，以及上下文预算/噪声控制。
 
 ## 核心模型
 
@@ -16,7 +16,7 @@ Explore Cache 的核心定位是“本地、被动、可验证的仓库经验层
 ## AI-native 原则
 
 - **用户无感**：普通用户不需要学会专家提示词，也不需要手工维护笔记。
-- **模型自治**：Explore Cache 只提供 evidence-backed hints，不给“必须改哪里”的强指令。
+- **模型自治**：Repository Experience Layer 只提供 evidence-backed hints，不给“必须改哪里”的强指令。
 - **探索压缩**：保存 mental model、边界、坑点、测试和失败路径，不回放大段源码或 transcript。
 - **可质疑记忆**：每条记忆都应能被 source files、freshness、置信度和验证建议挑战。
 - **越强越薄**：模型越强、上下文越长，注入越应该薄，只保留定位、坑点、新鲜度和引用。

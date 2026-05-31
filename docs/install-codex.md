@@ -97,4 +97,4 @@ Codex CLI is a weaker automation fallback:
 ## Notes
 - Codex Desktop and Codex CLI share the same MCP capabilities.
 - Only Codex Desktop is expected to approximate a no-touch experience through heartbeat orchestration.
-- Explore Cache remains a passive memory layer. It helps with lookup, observation, and wrap-up, but it does not make task decisions for the agent.
+- Repository Experience Layer remains a passive memory layer. It helps with lookup, observation, and wrap-up, but it does not make task decisions for the agent.

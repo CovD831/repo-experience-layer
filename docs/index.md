@@ -1,6 +1,6 @@
-# Explore Cache 文档目录
+# Repository Experience Layer 文档目录
 
-这个目录把 Explore Cache 的文档分成三类：先读入口、agent 接入、维护与设计。
+这个目录把 Repository Experience Layer 的文档分成三类：先读入口、agent 接入、维护与设计。
 
 ## 先读
 
@@ -34,7 +34,7 @@
 - [Release Notes Template](release-notes-template.md)：发版摘要、验证证据、known issues 和 cutover notes 模板。
 - [Known Issues Policy](known-issues-policy.md)：known issues、doctor severity 和 release blocker 的分级标准。
 - [参考项目](reference-projects.md)：外部 repo memory / AI-native context 项目的本地资料区说明。
-- [PRD](PRD_explore-cache.md)：早期产品目标和范围记录。
+- [PRD](PRD_repo-experience-layer.md)：早期产品目标和范围记录。
 - [进度追踪](PROGRESS.md)：历史阶段完成情况。
 - [context7.json](../context7.json)：Context7 风格的文档 manifest。
 

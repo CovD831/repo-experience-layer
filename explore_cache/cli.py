@@ -6,8 +6,8 @@ import os
 import sys
 from pathlib import Path
 
-from .core import ExploreCache
-from .mcp_server import ExploreCacheMCPServer
+from .core import RepoExperienceLayer
+from .mcp_server import RepoExperienceLayerMCPServer
 from .config import codex_heartbeat_template, fix_codex, generate_config, doctor_codex, format_doctor, install_codex
 from .docs_check import check_docs, format_docs_check
 from .viewer import serve_viewer
@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "mcp-tools":
         if args.serve:
-            return ExploreCacheMCPServer(args.project).serve()
+            return RepoExperienceLayerMCPServer(args.project).serve()
         print(json.dumps(tools_manifest(), indent=2, ensure_ascii=False))
         return 0
 
@@ -336,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not start viewer on {args.host}:{args.port}: {exc}", file=sys.stderr)
             return 1
         return 0
-    cache = ExploreCache(args.project)
+    cache = RepoExperienceLayer(args.project)
     if args.command == "setup":
         output = generate_config(args.agent, args.project, global_mode=args.global_)
         print("\n".join(output))
@@ -616,7 +616,7 @@ def tools_manifest() -> dict:
 
 def format_maintenance(payload: dict) -> str:
     lines = [
-        "Explore Cache maintenance",
+        "Repository Experience Layer maintenance",
         f"project: {payload['project']}",
         f"apply: {payload['apply']}",
         f"status_counts: {json.dumps(payload['status_counts'], ensure_ascii=False, sort_keys=True)}",

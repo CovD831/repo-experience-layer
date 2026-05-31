@@ -1,10 +1,10 @@
 # Reference Analysis for Phase 5
 
-This document distills the local reference repos in `reference_repos/` into design guidance for Explore Cache. It is not a feature list to copy. The goal is to sharpen Explore Cache as an AI-native repo experience layer: passive, local, freshness-aware, low-noise, and non-decisional.
+This document distills the local reference repos in `reference_repos/` into design guidance for Repository Experience Layer. It is not a feature list to copy. The goal is to sharpen Repository Experience Layer as an AI-native repo experience layer: passive, local, freshness-aware, low-noise, and non-decisional.
 
 ## Positioning Takeaway
 
-The reference projects confirm that generic "memory" is too broad and likely to be absorbed by models, IDEs, and vendor coding agents. Explore Cache should not compete as a planner, project manager, or full wiki. Its durable niche is narrower:
+The reference projects confirm that generic "memory" is too broad and likely to be absorbed by models, IDEs, and vendor coding agents. Repository Experience Layer should not compete as a planner, project manager, or full wiki. Its durable niche is narrower:
 
 > Compress prior repo exploration into source-backed, freshness-aware experience signals that help agents read less, avoid repeated mistakes, and keep task decisions under the model's control.
 
@@ -21,7 +21,7 @@ Kage is the closest directional peer: shared repo memory for coding agents. The 
 - Memory access tracking can identify which memories are actually reused.
 - Context reduction is measured explicitly, not assumed.
 
-Explore Cache should not copy Kage's broader collaboration system, human approval flow, or full lifecycle UI. Borrow packet discipline, freshness gates, access telemetry, and context-reduction proof.
+Repository Experience Layer should not copy Kage's broader collaboration system, human approval flow, or full lifecycle UI. Borrow packet discipline, freshness gates, access telemetry, and context-reduction proof.
 
 ### Aictx Memory
 
@@ -33,7 +33,7 @@ Aictx Memory frames memory as a local wiki for AI agents. The strongest ideas to
 - The save/no-save discipline is explicit: do not archive every transcript.
 - Viewer and diff surfaces are part of trust, not decoration.
 
-Explore Cache should avoid requiring users to curate a wiki manually. Borrow typed memory objects, task-focused loading, reviewability, and save discipline.
+Repository Experience Layer should avoid requiring users to curate a wiki manually. Borrow typed memory objects, task-focused loading, reviewability, and save discipline.
 
 ### Knowns
 
@@ -44,7 +44,7 @@ Knowns is more of an AI-native project context system. The strongest ideas to bo
 - Explicit references beat fuzzy memory for deterministic context loading.
 - Simple concepts with strong guarantees are easier to trust long term.
 
-Explore Cache should not become a task/spec/acceptance-criteria project OS. Borrow explicit references, deterministic source links, and the principle that AI-native context should be inspectable as files.
+Repository Experience Layer should not become a task/spec/acceptance-criteria project OS. Borrow explicit references, deterministic source links, and the principle that AI-native context should be inspectable as files.
 
 ### codebase-memory-mcp
 
@@ -55,7 +55,7 @@ codebase-memory-mcp is a structural analysis backend rather than an experience m
 - Graph artifacts and incremental indexing can reduce repeated indexing work.
 - The LLM should remain the query translator and reasoning layer.
 
-Explore Cache should not compete on maximum language coverage or a deep compiler-grade graph. Borrow metric rigor, graph-assisted localization, and the "agent remains the intelligence layer" boundary.
+Repository Experience Layer should not compete on maximum language coverage or a deep compiler-grade graph. Borrow metric rigor, graph-assisted localization, and the "agent remains the intelligence layer" boundary.
 
 ### MemOS
 
@@ -66,9 +66,9 @@ MemOS is broad memory infrastructure. The strongest ideas to borrow are:
 - Feedback/correction is a first-class maintenance path.
 - Long-term memory value comes from governance and lifecycle, not storage alone.
 
-Explore Cache should not become general personal memory or multi-modal memory infrastructure. Borrow feedback/correction vocabulary, lifecycle thinking, and memory isolation.
+Repository Experience Layer should not become general personal memory or multi-modal memory infrastructure. Borrow feedback/correction vocabulary, lifecycle thinking, and memory isolation.
 
-## Design Principles for Explore Cache
+## Design Principles for Repository Experience Layer
 
 - **Experience beats content**: prioritize pitfalls, failed attempts, invariants, scope hints, negative hints, and validation hints over broad source summaries.
 - **Smallest useful slice**: recall should return the minimum context that lets the agent localize work.
@@ -129,7 +129,7 @@ Add report/effectiveness fields:
 - `experience_leaf_reuse_count`
 - `pitfall_reuse_count`
 
-This should make Explore Cache's value falsifiable. If injected context is not much smaller than replaced exploration, the system should say so.
+This should make Repository Experience Layer's value falsifiable. If injected context is not much smaller than replaced exploration, the system should say so.
 
 ### 4. Auto-write Extraction Upgrade
 

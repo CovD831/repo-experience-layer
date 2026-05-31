@@ -1,8 +1,8 @@
-# Explore Cache Roadmap
+# Repository Experience Layer Roadmap
 
-Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Repo Experience Layer。它把代码结构事实、探索记忆、自动读写和诊断观测统一到 CLI/MCP 层，但不替 agent 做任务决策。
+Repository Experience Layer 的最终形态是本地优先、被动、可验证的 Agent Repo Experience Layer。它把代码结构事实、探索记忆、自动读写和诊断观测统一到 CLI/MCP 层，但不替 agent 做任务决策。
 
-这个方向承认模型上下文、厂商 coding tools 和内置 memory 会持续增强。Explore Cache 不把“普通 memory”当长期护城河，而是专注更难被平台自然内化的仓库经验：本地 freshness、失败尝试、项目坑点、跨 agent 连续性、可审计本地知识资产，以及上下文预算/噪声管理。
+这个方向承认模型上下文、厂商 coding tools 和内置 memory 会持续增强。Repository Experience Layer 不把“普通 memory”当长期护城河，而是专注更难被平台自然内化的仓库经验：本地 freshness、失败尝试、项目坑点、跨 agent 连续性、可审计本地知识资产，以及上下文预算/噪声管理。
 
 ## 最终形态
 
@@ -70,7 +70,7 @@ Explore Cache 的最终形态是本地优先、被动、可验证的 Agent Repo 
 
 ## Phase 2：Reliable Context Infrastructure
 
-Phase 2 的目标不是继续堆单点能力，而是把 Explore Cache 推进到真实使用闭环：Codex/agent 每天能稳定复用上下文、少重复读代码、少打扰、可诊断、可维护、可跨 repo 使用。
+Phase 2 的目标不是继续堆单点能力，而是把 Repository Experience Layer 推进到真实使用闭环：Codex/agent 每天能稳定复用上下文、少重复读代码、少打扰、可诊断、可维护、可跨 repo 使用。
 
 ### Big Update 7：Graph Precision & Recommendation Quality
 
@@ -174,7 +174,7 @@ Phase 4 的目标是把 Phase 3 的产品化能力放进真实长期使用里验
 
 ## Phase 5：AI-native Repo Experience Layer
 
-Phase 5 的目标是把 Explore Cache 从“探索缓存”升级为更抗模型内化的仓库经验层。普通 memory、长上下文和 IDE 索引会继续被平台吸收；本项目聚焦平台不稳定拥有的本地经验、可验证 freshness、失败尝试、上下文预算和跨 agent 连续性。
+Phase 5 的目标是把 Repository Experience Layer 从“探索缓存”升级为更抗模型内化的仓库经验层。普通 memory、长上下文和 IDE 索引会继续被平台吸收；本项目聚焦平台不稳定拥有的本地经验、可验证 freshness、失败尝试、上下文预算和跨 agent 连续性。
 
 ### Big Update 21：Experience Leaf Schema
 

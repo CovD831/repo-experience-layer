@@ -1,6 +1,6 @@
-# Explore Cache Codex Heartbeat Template
+# Repository Experience Layer Codex Heartbeat Template
 
-Name: Explore Cache silent wrap-up
+Name: Repository Experience Layer silent wrap-up
 Frequency: Every 30 minutes while the thread is active
 
 Prompt:
